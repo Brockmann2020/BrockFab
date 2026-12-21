@@ -53,9 +53,28 @@
   "branches": {
     "brockmann2020/noesis": {
       "templates": {
-        "architecture": "docs/{issue}-{run}"
+        "documentation": "docs/{issue}-{run}"
       }
     }
   },
-  "workflows": {}
+  "scheduler": {
+    "enabled": false,
+    "native_confirmed": false,
+    "slots": 2,
+    "interval": 30,
+    "timeout": 1200,
+    "cooldown": 900,
+    "effort": {
+      "Low": "sol-high",
+      "Medium": "astra-low",
+      "High": "astra-medium",
+      "Max": "astra-high"
+    },
+    "projects": {
+      "brockmann2020/noesis": 1,
+      "brockmann2020/brockfab": 2
+    },
+    "scopes": {},
+    "schema": {}
+  }
 }

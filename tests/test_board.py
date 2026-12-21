@@ -1,26 +1,165 @@
+import json
+import sqlite3
+import tempfile
 import unittest
 from unittest.mock import patch
-from factory import board
+
+from factory import board, branches, github, policy, publisher, scheduler
+
+
+def row(i=1, **kwargs):
+    x = dict(issue=i, issue_id=str(i), repo="owner/project", state="OPEN",
+             status="Todo", dependencies=0, settings=dict.fromkeys(board.OPTIONS),
+             kind="Documentation", types={"Documentation":"t"}, type_id="t", created=str(i))
+    return dict(x, **kwargs)
 
 
 class BoardTests(unittest.TestCase):
-    @patch("factory.lifecycle.project")
-    @patch("factory.lifecycle.board_item")
-    def test_future_issue(self, add, update):
-        config = dict(project="p", options=dict(review="r", done="d"))
-        node = dict(number=42, id="future", state="OPEN", status=dict(name="In review"),
-                    projectItems=dict(nodes=[]))
-        board.reconcile(node, config)
-        add.assert_called_once_with({"node_id": "future"}, config)
-        update.assert_called_once_with(None, {"node_id": "future"}, add.return_value, "review")
-        item = dict(project=dict(id="p"), id="i", isArchived=False,
-                    fieldValueByName=dict(optionId="r"))
-        node["projectItems"]["nodes"].append(item)
-        board.reconcile(node, config)
-        node.update(state="CLOSED", stateReason="NOT_PLANNED")
-        board.reconcile(node, config)
-        update.assert_called_once()
-        node.update(stateReason="COMPLETED")
-        board.reconcile(node, config)
-        self.assertEqual(update.call_args.args[-1], "done")
-        add.assert_called_once()
+    def setUp(self):
+        self.config = json.loads((policy.ROOT/"config/profiles.example.json").read_text())
+        self.config["repositories"] = ["owner/project"]
+        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict("os.environ",{"XDG_STATE_HOME":self.temp}))
+        self.db = scheduler.registry()
+        self.addCleanup(self.db.close)
+
+    def test_eligibility(self):
+        for arg in [dict(status=x) for x in ("Blocked","Backlog","In Progress","In Review","Done")] + [
+                dict(state="CLOSED"),dict(repo="foreign/repo"),dict(dependencies=1)]:
+            self.assertFalse(scheduler.queue([row(**arg)],self.config,{}))
+
+    def test_fallback_is_bounded(self):
+        providers = {"OpenAI","Anthropic"}
+        self.assertEqual(scheduler.provider_choice(None, providers, ["OpenAI"]), "Anthropic")
+        self.assertEqual(scheduler.provider_choice("OpenAI", providers, ["OpenAI"]), "OpenAI")
+        with self.assertRaises(ValueError):
+            scheduler.provider_choice("Google", providers, [])
+
+    def test_priority_and_fifo(self):
+        items = [row(i) for i in range(1,5)]
+        items[2]["settings"]["Priority"] = "Urgent"
+        queue = scheduler.queue(items,self.config,{"1":2,"2":1,"3":3,"4":1})
+        self.assertEqual([x["issue"] for x in queue],[3,2,4,1])
+        self.assertEqual(queue[1]["effort"], "Low")
+        self.assertEqual(queue[1]["profile"]["effort"],"high")
+
+    def test_cooldown_pin_and_unknown(self):
+        self.assertTrue(scheduler.route(row(),self.config,["OpenAI"])["paused"])
+        for task in (row(kind=None),row(kind="Review"),row(type_id="other"),
+                     row(settings={"Provider":"Google","Effort":"Low"})):
+            with self.assertRaises(ValueError):
+                scheduler.route(task,self.config)
+
+    def test_schema(self):
+        schema = {k:(i,dict(zip(v,range(len(v))))) for i,(k,v) in enumerate(board.OPTIONS.items())}
+        self.assertIsNone(board.selections(schema,[])["Provider"])
+        value = dict(issue_field_name="Provider",issue_field_id=0,data_type="single_select",
+                     single_select_option=dict(name="OpenAI",id=0),value=0)
+        self.assertEqual(board.selections(schema,[value])["Provider"],"OpenAI")
+        with self.assertRaises(ValueError):
+            board.selections(schema,[dict(value,issue_field_id=42)])
+
+    @patch("factory.board.scan", return_value=({"statuses":{}},[]))
+    @patch("factory.board.fields",side_effect=RuntimeError("403"))
+    def test_fail_closed(self,fields,scan):
+        self.config["scheduler"]["projects"]["owner/project"]=1
+        self.assertFalse(board.preflight(self.config)["ready"])
+        with self.assertRaises(ValueError):
+            scheduler.tick(self.config,self.db)
+        self.assertFalse(scheduler.status(self.db))
+
+    @patch("factory.lifecycle.graphql")
+    @patch("factory.board.observe")
+    def test_transition(self,read,write):
+        x = row(project="p",item="i",field="f",statuses={"In Progress":"A"})
+        read.side_effect = [x,dict(x,status="In Progress"),dict(x,status="In Progress")]
+        board.transition(x,"In Progress")
+        board.transition(x,"In Progress")
+        write.assert_called_once()
+        with self.assertRaises(ValueError):
+            board.transition(x,"Done")
+
+    @patch("factory.lifecycle.graphql")
+    @patch("factory.board.observe",return_value=row(status="Backlog"))
+    def test_manual_move(self,read,write):
+        with self.assertRaises(ValueError):
+            board.transition(row(),"Blocked")
+        write.assert_not_called()
+
+    def test_claim_survives_restart(self):
+        scheduler.claim(self.db,row())
+        other = scheduler.registry()
+        self.addCleanup(other.close)
+        with self.assertRaises(sqlite3.IntegrityError):
+            scheduler.claim(other,row())
+        with patch("factory.runs.spawn") as worker:
+            scheduler.reconcile(other,other.execute("select * from jobs").fetchone(),self.config)
+            worker.assert_not_called()
+        self.assertEqual(scheduler.status(other)[0]["state"],"held")
+
+    @patch("factory.board.preflight",return_value={"ready":True,"items":[row(i) for i in range(4)]})
+    @patch("factory.scheduler.launch")
+    def test_two_slots(self,start,preflight):
+        self.config["scheduler"]["enabled"]=True
+        scheduler.tick(self.config,self.db)
+        self.assertEqual(start.call_count,2)
+
+    @patch("factory.lifecycle.graphql")
+    def test_pagination(self,query):
+        def page(more):
+            field = dict(id="f",options=[dict(name=k,id=k) for k in board.STATUSES])
+            repo = dict(id="repo",isPrivate=True,viewerPermission="WRITE",
+                        issueTypes=dict(nodes=[dict(id=k,name=k) for k in branches.TYPES],
+                                        pageInfo=dict(hasNextPage=False)))
+            items = dict(nodes=[dict(isArchived=False,fieldValueByName=None,
+                                     content={"__typename":"PullRequest"})],
+                         pageInfo=dict(hasNextPage=more,endCursor="next"))
+            return dict(repository=repo,viewer=dict(login="Brockmann2020",projectV2=dict(
+                id="p",field=field,viewerCanUpdate=True,items=items)))
+        query.side_effect=[page(True),page(False)]
+        self.assertEqual(board.scan("brockmann2020/noesis",1)[1],[])
+        self.assertEqual(query.call_args.args[1]["cursor"],"next")
+
+
+class PolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.t = dict(id="a"*32,repo="owner/project",issue=2,role="architecture",category="documentation")
+
+    def test_types(self):
+        for kind,prefix in (("Documentation","docs/issue-"),("Architecture","adr/0006-"),
+                            ("Bug","bug/"),("Feature","feat/"),("Investigation",None)):
+            task = branches.request(dict(type=dict(name=kind),body="ADR ID: 0006"),["docs/adr/0006-a.md"])
+            assigned = branches.assign(dict(self.t,**task),{})
+            self.assertEqual(list(assigned.values()),[prefix+"2-"+self.t["id"]] if prefix else [])
+        for kind in (None,"Architecture","Review"):
+            with self.assertRaises(ValueError):
+                branches.request(dict(type=dict(name=kind)),[])
+
+    def test_investigations(self):
+        for mode,keys in branches.MODES.items():
+            task = dict(self.t,role="investigative",category="investigation",result_mode=mode)
+            self.assertEqual(branches.assign(task,{}),{k:"spike/"+k+"/2-"+self.t["id"] for k in keys})
+
+    def test_policy_freeze(self):
+        t = self.t
+        branches.freeze(t,{})
+        names = branches.assign(t,{})
+        config = {"branches":{t["repo"]:{"templates":{"documentation":"docs/{issue}-{run}"}}}}
+        self.assertEqual(branches.assign(t,config),names)
+        config["branches"][t["repo"]]["protected"]=["docs/*"]
+        with self.assertRaises(ValueError):
+            branches.assign(t,config)
+
+    def test_reject_substitution(self):
+        for changes in (dict(category=None),dict(category="bug"),dict(adr_id="0001"),
+                        dict(role="review"),dict(id="bad"),dict(issue=False),
+                        dict(base="docs/issue-2-"+self.t["id"])):
+            with self.assertRaises(ValueError):
+                branches.assign(dict(self.t,**changes),{})
+        with self.assertRaises(ValueError):
+            branches.assign(self.t,{"branches":{"owner/project":{"templates":{"documentation":"feat/{issue}-{run}"}}}})
+
+    def test_untrusted_report(self):
+        for text in ("Closes #22","Fixes owner/repo#42","https://example.com","GH_TOKEN=foo","@person"):
+            with self.assertRaises(ValueError):
+                publisher.safe_text(text)

@@ -24,7 +24,7 @@ createInterface({input: process.stdin}).on("line", line => {
       if (params.serviceTierForTurn !== "default" || params.effort !== "high" || !context.rules || !context.sources["docs/spike.md"] ||
           !(params.outputSchema.properties.markdown || params.outputSchema.properties.edits)) process.exit(1);
       reply({turn: {id: "test"}});
-      if (context.repo === "owner/project" && (context.paths[0] !== "docs/new.md" ||
+      if (context.repo === "owner/project" && ((context.paths.length && context.paths[0] !== "docs/new.md") ||
           context.sources["docs/spike.md"] !== "text" || context.rules["AGENTS.md"] !== "text")) {
         process.exit(1);
       }
@@ -36,6 +36,7 @@ createInterface({input: process.stdin}).on("line", line => {
       if (params.outputSchema.properties.edits) {
         result.edits = [{path: "docs/new.md", old: "", new: result.markdown},
                         {path: "docs/spike.md", old: "text", new: "text with a link"}];
+        if (!context.paths.length) result.edits = [];
         delete result.markdown;
       }
       send({method: "item/completed", params: {item: {type: "agentMessage", text: JSON.stringify(result)}}});

@@ -60,18 +60,26 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
         raise ValueError("Timeout muss zwischen 1 und 1200 Sekunden liegen")
     if snapshot:
         ticket, tree = snapshot
-        if not profile or ticket["role"] != "architecture" or case != "github":
+        if not profile or ticket["role"] not in ("architecture", "investigative") or case != "github":
             raise ValueError("Ungültiger Snapshot-Auftrag")
     else:
         ticket, tree = policy.fixture(case), policy.FIXTURES / "tree"
-    active = [r for r in all_runs() if r["state"] in ACTIVE]
-    if len(active) >= 2:
-        raise ValueError("Beide Slots belegt")
+    records = [load(p.parent.name) for p in root().glob("*/status.json")]
+    active = [r for r in records if r["state"] in ACTIVE]
+    from . import github
+    if len(active) >= github.settings().get("scheduler",{}).get("slots",2):
+        raise ValueError("Alle Slots belegt")
     for run in active:
         if ticket["repo"] != run["repo"]:
             continue
         if ticket["issue"] == run["issue"] or set(ticket["paths"]) & set(run["scope"]):
             raise ValueError("Aufgabe oder Schreibpfad bereits aktiv")
+    if snapshot and any(r["mode"] == "github" and r["repo"] == ticket["repo"]
+                        and r["issue"] == ticket["issue"] and r["state"] == "ready_for_publish"
+                        for r in records):
+        raise ValueError("Ausstehende Veröffentlichung zuerst klären")
+    if snapshot and not ticket.get("admission") and github.settings()["scheduler"].get("enabled"):
+        raise ValueError("Bei aktivem Scheduler nur Todo-Aufträge")
     if profile:
         if not snapshot and (case != "architecture-ok" or ticket["paths"] != [policy.ADR]):
             raise ValueError("Codex ist nur für architecture-ok zugelassen")
@@ -88,9 +96,13 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
         (source / "schema.json").write_text(json.dumps(cli.EDIT_SCHEMA if snapshot else cli.SCHEMA))
     from . import branches, github, lifecycle
     ticket.update(id=run_id, captured=now())
+    if not snapshot:
+        branches.freeze(ticket, github.settings())
     ticket["branches"] = branches.assign(ticket, github.settings())
     (source / "input.json").write_text(json.dumps(ticket, indent=2))
     run = {key: ticket[key] for key in ("id", "repo", "role", "issue", "base_sha", "pr_head")}
+    run.update({key: ticket[key] for key in branches.BIND})
+    run["admission"] = ticket.get("admission")
     requested = profile or {"provider": "fake"}
     run.update(mode="github" if snapshot else "fixture", snapshot=ticket.get("snapshot"),
                profile=requested, requested_profile=requested,
@@ -103,11 +115,14 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
     try:
         cid = runtime.create(run_id, timeout, codex=bool(profile), mode=run["mode"])
         save(run, container=cid)
+        if ticket.get("admission"):
+            from . import scheduler
+            scheduler.confirm(run,ticket)
         runtime.start(cid, source)
         save(run, state="running", started=now())
         if snapshot:
             lifecycle.sync(run)
-    except (RuntimeError, OSError) as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         save(run, error=str(exc))
         if not run["container"] and "Zeitlimit" not in str(exc):
             save(run, state="failed")
@@ -135,8 +150,10 @@ def validate(run):
     before = policy.snapshot(source / "tree")
     after = policy.snapshot(output / "tree")
     outcome = policy.validate(ticket, before, after, result)
-    if run["mode"] == "github" and outcome.get("changed"):
+    if run["mode"] == "github" and outcome["state"] == "succeeded" and (outcome.get("changed") or ticket.get("result_mode") == "comment"):
         outcome["state"] = "ready_for_publish"
+    if run["mode"] == "github" and outcome["state"] == "succeeded" and not outcome["changed"]:
+        outcome.update(state="needs_input", question="Keine Änderung. Manuelle Abnahme erforderlich.")
     outcome["effective_profile"] = result.get("effective", {"provider": "fake"})
     write(folder / "changes.diff", policy.diff(before, after))
     return dict(**outcome, checks=["input", "base", "paths", "modes", "result"],
@@ -222,6 +239,8 @@ def artifact(run, name):
 
 
 def purge(run):
+    if run.get("admission"):
+        raise ValueError("Scheduler-Nachweis muss erhalten bleiben")
     if run["state"] in ACTIVE or (run["container"] and not run.get("removed")):
         raise ValueError("Run noch aktiv oder Container nicht aufgeräumt")
     shutil.rmtree(directory(run["id"]))

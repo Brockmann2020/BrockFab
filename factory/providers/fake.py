@@ -15,6 +15,11 @@ def perform(tree, ticket):
     result = {"status": "ok", "summary": "Fixture complete", "findings": []}
     if case == "empty":
         return result
+    if case == "investigative-comment":
+        return result
+    if case == "investigative-experiment":
+        (tree / "experiment.py").write_text("print(2 + 2)\n")
+        return result
     if case == "investigative-docs":
         (tree / "docs/result.md").write_text(
             "# Offline testing\nDocument analysis of [constraints](constraints.md). "

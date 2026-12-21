@@ -12,7 +12,7 @@ FIXTURES = ROOT / "tests/fixtures"
 ADR = "docs/adr/0001-example.md"
 CASES = ("architecture-ok", "forbidden-code", "forbidden-path", "missing-scope",
          "long", "long-other", "crash", "empty",
-         "coding", "investigative", "investigative-docs")
+         "coding", "investigative", "investigative-docs", "investigative-comment", "investigative-experiment")
 ROLES = ("architecture", "investigative", "coding")
 
 
@@ -65,6 +65,10 @@ def fixture(case):
     if case == "long-other":
         paths = ["docs/adr/0002-example.md"]
         body = body.replace(ADR, paths[0])
+    if case == "investigative-comment":
+        paths = []
+    if case == "investigative-experiment":
+        paths = ["experiment.py"]
     if case == "investigative-docs":
         paths = ["docs/result.md"]
     if role != "architecture":
@@ -74,6 +78,9 @@ def fixture(case):
     issue = {"coding": 11, "investigative": 12, "investigative-docs": 13}.get(case, CASES.index(case) + 1)
     return dict(case=case, role=role, paths=paths, body=body, prompts=prompts,
                 repo="local/fixture", issue=issue,
+                category={"architecture":"adr","coding":"feature","investigative":"investigation"}[role],
+                adr_id=("0002" if case == "long-other" else "0001") if role == "architecture" else None,
+                result_mode={"investigative":"both","investigative-docs":"report","investigative-comment":"comment","investigative-experiment":"experiment"}.get(case),
                 base_sha=digest(snapshot(FIXTURES / "tree")),
                 pr_head=None)
 
@@ -159,8 +166,11 @@ def validate(ticket, before, after, result):
         if not all(token in text for token in ("Status: Draft", "constraints.md", "spike.md")):
             raise ValueError("ADR unvollständig")
     if role == "investigative":
-        expected = {"docs/result.md"}
-        if ticket["case"] == "investigative":
+        mode = ticket.get("result_mode")
+        expected = set(ticket["paths"]) if mode in ("report", "both") else set()
+        if mode == "report" and any(not name.endswith(".md") for name in expected):
+            raise ValueError("Nur Markdown-Bericht erlaubt")
+        if mode in ("both", "experiment"):
             expected.add("experiment.py")
         if set(changed) != expected or not expected <= after.keys():
             raise ValueError("Experiment oder Bericht fehlt oder ist unzulässig")

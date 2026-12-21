@@ -1,7 +1,0 @@
-[Unit]
-Description=Mirror Noesis issue statuses to GitHub Project 1
-[Service]
-Type=oneshot
-WorkingDirectory=%h/Factory
-ExecStart=/usr/bin/python3 -B -m factory.board
-NoNewPrivileges=yes

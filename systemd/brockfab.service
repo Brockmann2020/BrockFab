@@ -1,0 +1,14 @@
+[Unit]
+Description=BrockFab project scheduler (requires explicit activation)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Factory
+ExecStart=/usr/bin/python3 -B -m factory serve
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

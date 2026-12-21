@@ -10,6 +10,11 @@ from .providers import cli as providers
 def parser():
     cli = argparse.ArgumentParser(prog="python3 -m factory")
     commands = cli.add_subparsers(dest="command", required=True)
+    for name in ("preflight","queue","jobs","tick","serve"):
+        commands.add_parser(name)
+    recover = commands.add_parser("recover")
+    recover.add_argument("id")
+    recover.add_argument("--release", action="store_true")
     commands.add_parser("doctor").add_argument("--providers", action="store_true")
     commands.add_parser("list")
     check = commands.add_parser("check-profile")
@@ -21,7 +26,7 @@ def parser():
     for option in ("repo", "issue", "base"):
         prepare.add_argument("--" + option, required=True)
     for option in ("source", "path"):
-        prepare.add_argument("--" + option, required=True, action="append")
+        prepare.add_argument("--" + option, default=[], action="append")
     spawn = commands.add_parser("spawn")
     target = spawn.add_mutually_exclusive_group(required=True)
     target.add_argument("--fixture", choices=policy.CASES)
@@ -103,7 +108,10 @@ def execute(args):
 def main():
     args = parser().parse_args()
     try:
-        if args.command in ("doctor", "prepare", "check-profile") or getattr(args, "dry_run", False):
+        if args.command in ("preflight","queue","jobs","tick","serve","recover"):
+            from . import scheduler
+            result = scheduler.command(args)
+        elif args.command in ("doctor", "prepare", "check-profile") or getattr(args, "dry_run", False):
             result = execute(args)
         else:
             with runs.lock():
@@ -115,7 +123,7 @@ def main():
             sys.stdout.write(result)
         else:
             print(json.dumps(result, ensure_ascii=False))
-        if args.command == "doctor" and not result["ready"]:
+        if args.command in ("doctor","preflight","queue") and not result["ready"]:
             return 1
         if args.command == "spawn" and result.get("state") == "failed":
             return 1

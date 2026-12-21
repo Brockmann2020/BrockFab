@@ -71,75 +71,38 @@ ist flüchtig. Der Host liest ausschließlich die Ausgabe unter /job und
 übernimmt nur definierte Logmeldungen. Beide Worker begrenzen die Laufzeit im Container.
 Für fremden Code und freien Provider-Egress ist dieser Betrieb ungeeignet.
 
-## Tickets und simulierte Veröffentlichung
+## Aufträge und Veröffentlichung
 
-```bash
-python3 -m factory issue draft --file tests/fixtures/task.md
-python3 -m factory issue create --file tests/fixtures/task.md --repo local/fixture --simulate
-python3 -m factory spawn --repo OWNER/REPO --issue 42 --role architecture --provider codex --dry-run
-python3 -m factory publish RUN_ID --simulate
-python3 -m factory publish RUN_ID --simulate --approve HASH
-```
+Die Ausführung richtet sich nach dem echten GitHub Issue Type. Für ein
+freigegebenes privates Repo wird ein vorhandenes Ticket verwendet. Die
+Factory legt weder Issues noch Projektfelder an. Die lokale Konfiguration
+config/profiles.json ist ignoriert. Als Vorlage dient config/profiles.example.json.
 
-Dry-Runs arbeiten offline. Den Hash erst nach Prüfung des Vorschlags übernehmen.
-Die Simulation speichert pro Run lokale Referenzen und PRs.
-Experiment und Markdown-Bericht verwenden dieselbe Basis. Nur der Bericht erhält
-einen simulierten PR. Die Prüfsummen simulieren Commit-IDs. Reine Dokumentanalysen
-erzeugen nur einen Ergebnisbranch. Die eigene Review-Rolle ist deaktiviert.
-Native Codex-Reviews auf GitHub benötigen eine separate Freigabe. Automatisches
-Mergen ist ausgeschlossen.
+| Typ | Rolle | Branch mit Issue I und Run R |
+|---|---|---|
+| Documentation | Architecture | docs/issue-I-R, bei Noesis docs/I-R |
+| Architecture | Architecture | adr/A-I-R mit vierstelliger ADR ID |
+| Feature | Coding | feat/I-R |
+| Bug | Coding | bug/I-R |
+| Investigation | Investigative | Kommentar ohne Branch als Standard |
 
-## GitHub-Snapshot für Architecture vorbereiten
+Eine ADR benötigt eine eigene Zeile `ADR ID: 0006` sowie einen freigegebenen
+Zielpfad mit passendem Dateinamen. Untersuchungen verwenden optional
+`Result mode: report` für einen versionierten Markdown-Bericht.
+`experiment` und `both` benötigen isolierte Codeausführung und bleiben
+offline. Experiment und Bericht haben dieselbe Basis, getrennte Diffs und
+die Namen spike/experiment/I-R und spike/result/I-R. Nur der Bericht bekommt
+einen PR. Die Simulation ist über `publish RUN_ID --simulate` prüfbar.
+Mit `--approve HASH` schreibt sie ausschließlich in die lokale Testablage.
 
-Nach ausdrücklicher Lesefreigabe `config/profiles.example.json` als
-`config/profiles.json` lokal kopieren. Eigene GitHub-Repos als
-`"owner/repo"` in `repositories` eintragen. Das folgende Beispiel liest
-über den angemeldeten Host-Client `gh` echte Daten. Nur für freigegebene
-Ziele ausführen. `--source` ist wiederholbar. Einen Markdown-Zielpfad
-für den Architecture-Piloten angeben.
-
-```bash
-python3 -m factory prepare --repo OWNER/REPO --issue 42 --base main --source docs/spike.md --path docs/adr/example.md
-```
-
-Der Snapshot enthält das offene Issue, Basis-SHA, Branch-Schutzindikator,
-angeforderte Textquellen, vorhandene Zieldateien und zugehörige AGENTS.md.
-Maximal 50 Dateien und 2 MB. Ein geändertes Ticket ergibt einen neuen Hash.
-Mit lokalen GitHub-Antworten getestet. Die konkreten Branch-Regeln, Identität
-und Berechtigungen müssen vor Veröffentlichung am Ziel geprüft werden.
-
-### Vom freigegebenen Snapshot zum PR
-
-Der folgende Weg ist nur mit Testdaten geprüft. Die Standardkonfiguration
-enthält weder erlaubte Repos noch Publisher. Vor einem echten Auftrag das
-Ticket, die freigegebenen Texte und deren Übermittlung an Codex prüfen.
-`SNAPSHOT_HASH` aus `prepare` bindet den Auftrag an das gelesene Issue,
-den Basisbranch und die ausgewählten Quellen. Bei Änderungen erneut vorbereiten.
-
-```bash
-python3 -m factory spawn --repo OWNER/REPO --issue 42 --role architecture --provider codex --snapshot SNAPSHOT_HASH
-python3 -m factory status RUN_ID
-python3 -m factory diff RUN_ID
-python3 -m factory publish RUN_ID
-```
-
-Der letzte Befehl erzeugt für `ready_for_publish` eine lokale Vorschau.
-Die echte Veröffentlichung braucht nach separater Absprache einen Eintrag in
-`config/profiles.json` unter `publishers` mit dem kleingeschriebenen
-Repo-Namen als Schlüssel und `login`, `name`, `email` als Feldern.
-Sie verwendet den angemeldeten GitHub-Login sowie die vereinbarte Git-Identität.
-Mit `"auto_publish": true` im freigegebenen Publisher-Eintrag wartet der
-produktive Architecture-Aufruf `spawn` bis zum Worker-Ende und veröffentlicht
-den geprüften Diff automatisch. Das Terminal bis zum Abschluss offen halten.
-Bei Abbruch oder Fehler den gespeicherten Lauf prüfen und manuell fortsetzen.
-Ohne diese Option gilt der manuelle Ablauf. Nach Prüfung der Vorschau
-schreibt der folgende Befehl die Änderungen auf GitHub.
-
-`python3 -m factory publish RUN_ID --approve PLAN_HASH` erstellt über
-`gh api` Git-Objekte, einen neuen Branch und einen PR. Der Plan-Hash
-bindet Identität, Diff, Basis, Branch, Prüfungen und PR-Inhalt. Bei Teilfehlern
-gleicht derselbe Aufruf Branch und PR ab. Fremde Branches werden nie ersetzt.
-Ein automatisch erzeugtes Issue oder ein Merge gehört nicht zu diesem Weg.
+Der manuelle Sonderweg über `prepare --repo OWNER/REPO --issue I --base main
+--source DATEI --path ZIEL` erfordert eine getrennte Freigabe. Für reine
+Recherche entfällt --path. `spawn --repo OWNER/REPO --issue I --role architecture
+--provider codex --snapshot HASH --dry-run` kontrolliert lokal die Zuweisung.
+Ohne --dry-run entstehen Modellkosten im Kontingent. Manuelle Starts sind
+bei aktivem Scheduler gesperrt. Manuelles `publish RUN_ID` liefert die Vorschau,
+`publish RUN_ID --approve HASH` veröffentlicht. Keine Freigabe zum Merge.
+Ein erfolgreich gespeicherter Altauftrag erteilt keine neue Schreibberechtigung.
 
 ## Codex mit dem lokalen Architecture-Fixture
 
@@ -205,15 +168,67 @@ Referenzen für [Codex exec](https://developers.openai.com/codex/noninteractive/
 [Modellwechsel](https://code.claude.com/docs/en/model-config) und
 [Anthropic-Bedingungen](https://www.anthropic.com/legal/consumer-terms).
 
-## Noesis-Board
+## Deterministischer Scheduler
 
-Die Factory synchronisiert produktive Läufe direkt. Die Konfiguration
-`workflows["brockmann2020/noesis"].board` enthält Projekt-ID, Feld-ID und
-Options-IDs für alle Tickets. Zusätzlich spiegelt `python3 -B -m factory.board`
-ab #20 den nativen GitHub-Issue-Status ins Projekt, auch ohne Factory-Lauf.
-Der Benutzer-Timer unter systemd läuft alle fünf Minuten bei aktivem
-WSL-Benutzerdienst. Manuelle Spaltenwechsel können überschrieben werden.
-Archivierte Karten, Duplikate und als nicht geplant geschlossene Tickets
-bleiben unberührt. Nur abgeschlossene Tickets werden nach Done verschoben.
-Prüfen mit `systemctl --user status factory-noesis.timer`, abschalten mit
-`systemctl --user disable --now factory-noesis.timer`.
+Der Dienst ist standardmäßig **aus**. Projekt 1 ist Noesis, Projekt 2 BrockFab.
+Die Zuordnung allein erlaubt weder Repo-Zugriff noch Ausführung. Ein selbst
+gehosteter Worker darf niemals die aktive Factory-Installation überschreiben.
+
+```bash
+python3 -B -m factory preflight
+python3 -B -m factory queue
+python3 -B -m factory jobs
+```
+
+Die ersten beiden Befehle lesen GitHub über den angemeldeten Host. Sie
+verändern keine Karten und starten kein Modell. Bei unvollständiger Sicht
+gilt Exit 1. Prüfe den Login, Projekt-/Repo-Rechte, die persönlichen
+[Issue-Felder](https://docs.github.com/en/rest/users/issue-fields) und
+[Werte am Issue](https://docs.github.com/en/rest/issues/issue-field-values).
+Keine Tokens oder Auth-Dateien in das Repo kopieren.
+
+### Einrichtung nach gesonderter Freigabe
+
+1. Repo als kleingeschriebenes owner/repo unter repositories zulassen.
+   Unter publishers für dieses Repo login, name, email und auto_publish
+   festlegen. Diese Identität muss dem Host-Login entsprechen.
+2. Projektoptionen Backlog, Todo, In Progress, In Review, Blocked und Done
+   sowie Typen und die eingeschränkten Auswahlfelder prüfen. Den Schema-Hash
+   aus preflight nach Prüfung unter scheduler.schema je Repo hinterlegen.
+   Native Statuskopplung, Backlog-Eingang und Merge-Workflow manuell
+   kontrollieren. Erst dann native_confirmed setzen.
+3. Für jedes zugelassene Ticket scheduler.scopes mit seiner Issue-Node-ID als
+   Schlüssel ergänzen. Der Wert enthält repo, request (Hash aus queue),
+   base, sources (Lesepfade), paths (Schreibpfade) und full (Boolean).
+   Nur full=true auf dem Default-Branch erlaubt Closes für dieses Issue.
+   Sonst entsteht eine nicht schließende Referenz. Fehlende Freigaben
+   verhindern einen Start. Der Host erfindet keine ADR-Nummern oder Pfade.
+4. Profile pro Rolle unter authorized zulassen. Low bedeutet Sol High,
+   Medium/High/Max entsprechen Astra Low/Medium/High. Nur wirklich verfügbare,
+   geprüfte Profile verwenden. Anthropic und Google sind gesperrt.
+   Leere Felder erlauben Defaults. Lesefehler stoppen die Aufnahme.
+5. Nur nach Freigabe scheduler.enabled setzen. `python3 -B -m factory tick`
+   führt einen Durchlauf aus, `python3 -B -m factory serve` pollt im Vordergrund.
+   Beide können echte Worker starten und auf GitHub schreiben. Optional
+   systemd/brockfab.service als Benutzer-Unit verlinken, daemon-reload
+   ausführen und erst nach separater Freigabe starten. Die Unit benötigt
+   Docker-Gruppenzugriff und das WSL-System muss laufen.
+
+### Betrieb und Wiederaufnahme
+
+Priorität Urgent, High, Medium, Low. Bei Gleichstand zählen erste lokale
+Todo-Beobachtung, Erstellungszeit und Issue-ID. Keine Verdrängung laufender
+Jobs. Voreinstellungen sind 30 Sekunden, zwei Slots, 1200 Sekunden Timeout
+und 900 Sekunden Providerpause. Ein Prozess-Lock und SQLite in queue.sqlite
+schützen Claims. Während GitHub-Ausfällen keine neue Aufnahme.
+
+Strg+C oder `systemctl --user stop brockfab.service` stoppt die Aufnahme.
+Bereits laufende Container können weiterarbeiten. `stop RUN_ID` bricht einen
+Worker ab. `jobs`, `status RUN_ID`, `logs RUN_ID` zeigen den Stand.
+`recover RUN_ID` gibt einen angehaltenen gespeicherten Lauf zur erneuten
+Prüfung beim nächsten Tick frei. Der Befehl startet kein zweites Modell.
+Bei fehlender lokaler Ausführung zuerst den Remote-Stand prüfen, Todo zurücknehmen
+und erst dann `recover RUN_ID --release` ausführen. Unklare Schreibantworten
+ohne nachweisbare Zuordnung bleiben angehalten. Keine automatische Reparatur.
+`sync RUN_ID` ist auf die konkrete Zuweisung begrenzt. GitHub bzw. der Mensch
+verantwortet Done. Kein Statusspiegel. Review bleibt deaktiviert.

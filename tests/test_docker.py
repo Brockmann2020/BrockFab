@@ -125,6 +125,17 @@ class DockerTests(unittest.TestCase):
         self.assertIn("question", self.finish("missing-scope", "needs_input"))
         self.assertEqual(self.finish("empty", "succeeded")["changed"], [])
 
+    def test_investigation_no_pr(self):
+        for case, count in (("investigative-comment", 0), ("investigative-experiment", 1)):
+            run = self.finish(case, "succeeded")
+            args = ["publish", run["id"], "--simulate"]
+            plan = self.cli(*args)
+            remote = self.cli(*args, "--approve", plan["approval"])
+            self.assertEqual(len(remote["refs"]), count)
+            self.assertEqual(len(remote["comments"]), 1)
+            self.assertFalse(remote["prs"])
+            self.assertEqual(self.cli(*args, "--approve", plan["approval"]), remote)
+
     def test_other_roles(self):
         for role in ("coding", "investigative-docs", "investigative"):
             with self.subTest(role=role):
@@ -135,7 +146,7 @@ class DockerTests(unittest.TestCase):
                 self.assertEqual(len(remote["prs"]), 1)
                 if role == "investigative-docs":
                     self.assertEqual(len(remote["refs"]), 1)
-                    self.assertTrue(next(iter(remote["refs"])).endswith("-result"))
+                    self.assertTrue(next(iter(remote["refs"])).startswith("spike/result/"))
                 if role == "investigative":
                     first, second = preview["plan"]["branches"]
                     self.assertEqual(first["base"], second["base"])

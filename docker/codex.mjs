@@ -71,7 +71,9 @@ async function run(models) {
   }
   const github = ticket.case === "github";
   const links = github && ticket.repo === "brockmann2020/noesis" && ticket.issue === 20;
-  const taskRules = links ? [
+  const taskRules = ticket.result_mode === "comment"
+    ? "Read AGENTS.md first. Return findings in summary, including method, facts, evidence paths, hypotheses, limitations and suggested follow-ups. edits must be []."
+    : links ? [
     "You direct a deterministic Markdown linking pass in your worker. Inspect the complete heading",
     "and definition index, counts, examples and existing links provided. Decide canonical targets.",
     "Use edits as mapping groups: path = exact destination filename, old = space-separated explicit",

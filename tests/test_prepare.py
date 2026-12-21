@@ -22,10 +22,10 @@ class IntakeTests(unittest.TestCase):
     def test_snapshot(self):
         sha = "a" * 40
         entry = dict(sha=sha, type="blob", mode="100644", size=4)
-        issue = dict(state="open", title="ADR", body="Read this", updated_at="today",
+        issue = dict(node_id="I42",type={"name":"Documentation"},state="open", title="ADR", body="Read this", updated_at="today",
                      html_url="https://github.com/owner/project/issues/42")
         replies = {
-            "": dict(full_name="owner/project", default_branch="main"),
+            "": dict(node_id="R1", private=True, full_name="owner/project", default_branch="main"),
             "/issues/42": issue,
             "/branches/main": dict(name="main", commit={"sha": sha}, protected=True),
             f"/git/trees/{sha}?recursive=1": dict(tree=[

@@ -24,8 +24,9 @@ class PilotTests(unittest.TestCase):
         self.sha = "b" * 40
         self.heads = {"main": self.base}
         self.pulls = []
+        self.comments = []
         self.calls = []
-        self.issue = dict(state="open", title="ADR", body="Read this", updated_at="today",
+        self.issue = dict(node_id="I42",type={"name":"Documentation"},state="open", title="ADR", body="Read this", updated_at="today",
                           html_url="https://github.com/owner/project/issues/42")
         self.config = json.loads((policy.ROOT / "config/profiles.example.json").read_text())
         self.config["repositories"] = ["owner/project"]
@@ -42,7 +43,7 @@ class PilotTests(unittest.TestCase):
             return dict(login="pilot")
         path = endpoint.removeprefix("repos/owner/project/")
         if endpoint == "repos/owner/project":
-            return dict(full_name="owner/project", default_branch="main")
+            return dict(node_id="R1", private=True, full_name="owner/project", default_branch="main")
         if path == "issues/42":
             return self.issue
         if path == "branches/main":
@@ -59,6 +60,8 @@ class PilotTests(unittest.TestCase):
             if name in self.heads:
                 return [dict(ref="refs/heads/" + name, object={"sha": self.heads[name]})]
             return []
+        if path.startswith("issues/42/comments?"):
+            return self.comments
         if path == "pulls/7":
             return self.pulls[0]
         if path.startswith("pulls?"):
@@ -78,12 +81,15 @@ class PilotTests(unittest.TestCase):
             return dict(sha=self.sha)
         if action == "git/refs":
             name = payload["ref"].removeprefix("refs/heads/")
-            self.assertTrue(name.startswith("architecture/42-"))
+            self.assertTrue(name.startswith("docs/issue-42-"))
             self.assertNotIn(name, self.heads)
             self.heads[name] = self.sha
             raise RuntimeError("interrupted after branch")
+        if action == "issues/42/comments":
+            self.comments.append(dict(id=9,user={"login":"pilot"},body=payload["body"]))
+            raise RuntimeError("interrupted after comment")
         if action == "pulls":
-            self.pulls.append(dict(state="open", number=7, body=payload["body"], html_url="https://github.com/owner/project/pull/7",
+            self.pulls.append(dict(state="open", number=7, draft=False, title=payload["title"], user={"login":"pilot"}, body=payload["body"], html_url="https://github.com/owner/project/pull/7",
                                    base=dict(ref="main", sha=self.base, repo=dict(full_name="owner/project")),
                                    head=dict(ref=payload["head"], sha=self.sha, repo=dict(full_name="owner/project"))))
             raise RuntimeError("interrupted after PR")
@@ -127,13 +133,110 @@ class PilotTests(unittest.TestCase):
         with patch.dict(self.heads, main="e" * 40):
             with self.assertRaisesRegex(ValueError, "geändert"):
                 command(*publish)
+        for key,bad in (("role","coding"),("issue",7),("category","bug"),("adr_id","0401"),
+                        ("repo","foreign/project"),("base_sha","d"*40),("scope",[]),
+                        ("snapshot","e"*64),("branches",{"architecture":"docs/issue-42-other"}),
+                        ("result_mode","comment"),("output_hash","bad")):
+            from factory import publisher
+            with self.subTest(key=key), self.assertRaises((ValueError,KeyError)):
+                publisher.publish(dict(ready,**{key:bad}),approval)
         self.assertFalse(self.calls)
         with self.assertRaisesRegex(RuntimeError, "after branch"):
             command(*publish)
         with self.assertRaisesRegex(RuntimeError, "after PR"):
             command(*publish)
+        with patch.dict(self.pulls[0], title="Human edit"):
+            with self.assertRaises(ValueError):
+                command(*publish)
+        with self.assertRaisesRegex(RuntimeError, "after comment"):
+            command(*publish)
         links = command(*publish)["links"]
         self.assertEqual(command(*publish)["links"], links)
-        self.assertEqual(links[-1], self.pulls[0]["html_url"])
-        self.assertEqual(self.calls, ["git/trees", "git/commits", "git/refs", "pulls"])
+        self.assertEqual(links[1], self.pulls[0]["html_url"])
+        self.assertEqual(self.calls, ["git/trees", "git/commits", "git/refs", "pulls", "issues/42/comments"])
         self.assertEqual(command("status", rid)["state"], "succeeded")
+
+    def test_scheduled_investigation(self):
+        from factory import board, scheduler, runs
+        self.issue["type"]["name"] = "Investigation"
+        repo = "owner/project"
+        self.config["publishers"][repo] = dict(login="pilot",name="Test",email="test@example.org",auto_publish=True)
+        self.config["roles"]["investigative"]["authorized"] = ["sol-high"]
+        request = policy.digest(["ADR","Read this"])
+        scope = dict(repo=repo,request=request,base="main",paths=[],sources=["docs/spike.md"])
+        self.config["scheduler"].update(enabled=True,native_confirmed=True,scopes={"I42":scope},schema={repo:"schema"})
+        row = dict(repo=repo, repo_id="R1", issue_id="I42",issue=42,kind="Investigation",
+                   type_id="t",types={"Investigation":"t"},dependencies=0,request=request,
+                   schema="schema",state="OPEN",status="Todo",settings=dict.fromkeys(board.OPTIONS),
+                   created="today")
+        db = scheduler.registry()
+        self.addCleanup(db.close)
+        start = runtime.start
+        def offline_start(cid,source):
+            self.assertEqual(row["status"],"In Progress")
+            shutil.copyfile(policy.FIXTURES/"codex-stub.cjs",source/"stub.cjs")
+            start(cid,source)
+        self.enterContext(patch("factory.runtime.start",offline_start))
+        self.enterContext(patch.object(board,"preflight",return_value=dict(ready=True,items=[row])))
+        self.enterContext(patch.object(board,"observe",side_effect=lambda _:row.copy()))
+        self.enterContext(patch.object(board,"transition",side_effect=lambda _,status:row.update(status=status)))
+        jobs = scheduler.tick(self.config,db)
+        self.assertEqual(jobs[0]["state"],"running",jobs)
+        rid = jobs[0]["id"]
+        self.assertEqual(runtime.docker("wait",runs.load(rid)["container"]),"0")
+        jobs = scheduler.tick(self.config,db)
+        self.assertEqual(jobs[0]["state"],"held",jobs)
+        self.assertEqual(self.calls,["issues/42/comments"])
+        scheduler.mark(db,rid,"running")
+        jobs = scheduler.tick(self.config,db)
+        self.assertEqual(jobs[0]["state"],"review",jobs)
+        self.assertEqual(row["status"],"In Review")
+        self.assertEqual(self.calls,["issues/42/comments"])
+        row.update(state="CLOSED",status="Done")
+        self.assertEqual(scheduler.tick(self.config,db)[0]["state"],"reconciled")
+
+    def test_scheduled_documentation_recovery(self):
+        from factory import board, scheduler, runs
+        repo = "owner/project"
+        self.config["publishers"][repo] = dict(login="pilot", name="Test", email="test@example.org", auto_publish=True)
+        request = policy.digest(["ADR","Read this"])
+        scope = dict(repo=repo, request=request, base="main", full=True,
+                     paths=["docs/new.md","docs/spike.md"], sources=["docs/spike.md"])
+        self.config["scheduler"].update(enabled=True, native_confirmed=True, scopes={"I42":scope}, schema={repo:"schema"})
+        row = dict(repo=repo,repo_id="R1",issue_id="I42",issue=42,kind="Documentation",
+                   type_id="t",types={"Documentation":"t"},dependencies=0,request=request,
+                   schema="schema",state="OPEN",status="Todo",settings=dict.fromkeys(board.OPTIONS),
+                   created="today")
+        db = scheduler.registry()
+        self.addCleanup(db.close)
+        start = runtime.start
+        def offline_start(cid,source):
+            self.assertEqual(row["status"],"In Progress")
+            shutil.copyfile(policy.FIXTURES/"codex-stub.cjs",source/"stub.cjs")
+            start(cid,source)
+        self.enterContext(patch("factory.runtime.start",offline_start))
+        self.enterContext(patch.object(board,"preflight",return_value=dict(ready=True,items=[row])))
+        self.enterContext(patch.object(board,"observe",side_effect=lambda _:row.copy()))
+        self.enterContext(patch.object(board,"transition",side_effect=lambda _,status:row.update(status=status)))
+        self.enterContext(patch("factory.lifecycle.graphql",return_value={
+            "repository":{"pullRequest":{"closingIssuesReferences":{"nodes":[{"id":"I42"}]}}}}))
+        jobs = scheduler.tick(self.config,db)
+        self.assertEqual(jobs[0]["state"],"running",jobs)
+        rid = jobs[0]["id"]
+        self.assertEqual(runtime.docker("wait",runs.load(rid)["container"]),"0")
+        for operation in ("git/refs","pulls","issues/42/comments"):
+            jobs = scheduler.tick(self.config,db)
+            self.assertEqual(jobs[0]["state"],"held",jobs)
+            self.assertEqual(self.calls[-1],operation)
+            scheduler.mark(db,rid,"running")
+        jobs = scheduler.tick(self.config,db)
+        self.assertEqual(jobs[0]["state"],"review",jobs)
+        self.assertEqual(row["status"],"In Review")
+        self.assertTrue(self.pulls[0]["body"].startswith("Closes #42\n"))
+        self.pulls[0].update(state="closed",merged=True)
+        jobs = scheduler.tick(self.config,db)
+        self.assertEqual(jobs[0]["state"],"review")
+        self.assertTrue(jobs[0]["error"])
+        row.update(state="CLOSED",status="Done")
+        self.assertEqual(scheduler.tick(self.config,db)[0]["state"],"reconciled")
+        self.assertEqual(self.calls,["git/trees","git/commits","git/refs","pulls","issues/42/comments"])

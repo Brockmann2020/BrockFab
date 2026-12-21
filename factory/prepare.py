@@ -1,4 +1,4 @@
-"""Read-only Architecture intake for explicitly allowed GitHub repositories."""
+"""Read-only typed intake for explicitly allowed GitHub repositories."""
 import base64
 import json
 import re
@@ -8,7 +8,7 @@ from argparse import Namespace
 from pathlib import Path
 from urllib.parse import quote
 
-from . import github, policy, runs
+from . import branches, github, policy, runs
 
 
 def get(endpoint):
@@ -56,36 +56,49 @@ def sources(repo, sha, evidence, allowed):
     return files
 
 
-def capture(args):
+def capture(args, frozen=None):
     repo = github.repository(args.repo)
     if repo not in [github.repository(name) for name in github.settings()["repositories"]]:
         raise ValueError("Keine Lesefreigabe für dieses Repo")
     number = github.number(repo, args.issue, "issues")
     allowed = sorted(set(map(policy.safe_path, args.path)))
     evidence = sorted(set(map(policy.safe_path, args.source)))
-    if not allowed or any(not name.endswith(".md") or Path(name).name.casefold() == "agents.md"
+    if any(not name.endswith(".md") or Path(name).name.casefold() == "agents.md"
                           for name in allowed):
         raise ValueError("Explizite Markdown-Ziele erforderlich")
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", args.base) or ".." in args.base:
         raise ValueError("Ungültiger Basisbranch")
     project = get(f"repos/{repo}")
-    if project["full_name"].lower() != repo or project.get("fork"):
+    if project["full_name"].lower() != repo or project.get("fork") or project.get("private") is not True:
         raise ValueError("Unerwartetes Ziel oder Fork")
     issue = get(f"repos/{repo}/issues/{number}")
     if ("pull_request" in issue or issue["state"] != "open" or
             issue["html_url"].lower() != f"https://github.com/{repo}/issues/{number}"):
         raise ValueError("Offenes Issue im Zielrepo erforderlich")
+    rules = github.settings().get("branches", {}).get(repo, {}) if frozen is None else frozen
+    task = branches.request(issue, allowed, rules)
+    if task["role"] == "coding" or task["result_mode"] in ("experiment", "both"):
+        raise ValueError("Shell-Isolation fehlt")
+    if task["result_mode"] == "comment":
+        if allowed or not evidence:
+            raise ValueError("Recherche benötigt Lesequellen ohne Schreibziele")
+    elif not allowed:
+        raise ValueError("Schreibziele fehlen")
     branch = get(f"repos/{repo}/branches/{quote(args.base, safe='')}")
     sha = branch["commit"]["sha"]
     if branch["name"] != args.base or not re.fullmatch("[a-f0-9]{40}", sha):
         raise ValueError("Basisbranch stimmt nicht überein")
     files = sources(repo, sha, evidence, allowed)
-    ticket = dict(repo=repo, issue=number, role="architecture", title=issue["title"],
+    if not files:
+        raise ValueError("Keine lesbaren Quellen")
+    ticket = dict(repo=repo, issue=number, **task, repo_id=project["node_id"], issue_id=issue["node_id"],
+                  title=issue["title"],
                   body=issue["body"] or "", paths=allowed,
                   base=args.base, base_sha=sha, protected=branch.get("protected"), evidence=evidence,
                   default_branch=project["default_branch"], sources_hash=policy.digest(files),
                   prompts=[(policy.ROOT / f"prompts/{role}.md").read_text()
-                           for role in ("common", "architecture")])
+                           for role in ("common", task["role"])])
+    branches.freeze(ticket, github.settings())
     return ticket, files
 
 
@@ -99,7 +112,8 @@ def approved_snapshot(repo, issue, fingerprint):
             or stored["repo"] != repo or stored["issue"] != issue):
         raise ValueError("Snapshot passt nicht zum Auftrag")
     current, files = capture(Namespace(repo=repo, issue=str(issue), base=stored["base"],
-                                       path=stored["paths"], source=stored["evidence"]))
+                                       path=stored["paths"], source=stored["evidence"]), stored["branch_policy"])
+    current.update({k:stored[k] for k in ("branch_policy","policy_hash")})
     if current != stored:
         raise ValueError("Ticket, Regeln oder Basis geändert. Snapshot erneut prüfen.")
     tree = policy.snapshot(folder / "tree")
@@ -130,6 +144,8 @@ def prepare(args):
                 if not target.exists():
                     stage.rename(target)
     return dict(snapshot=str(target), hash=fingerprint, repo=ticket["repo"], issue=ticket["issue"],
+                role=ticket["role"], category=ticket["category"], adr_id=ticket["adr_id"],
+                result_mode=ticket["result_mode"],
                 base_sha=ticket["base_sha"], paths=ticket["paths"], protected=ticket["protected"],
                 state="needs_input",
-                question="Sind Ticketstand, Quellen und Scope für Architecture freigegeben?")
+                question="Sind Ticketstand, Quellen und Scope freigegeben?")
