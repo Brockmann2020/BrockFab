@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+config/profiles.json
+.env*
+.auth/
+.runs/

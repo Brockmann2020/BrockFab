@@ -1,0 +1,228 @@
+import fcntl
+import json
+import os
+import re
+import shutil
+import tarfile
+import tempfile
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import policy, runtime
+from .providers import cli
+
+ACTIVE = {"queued", "running", "validating", "stopping"}
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def root():
+    state = Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return state / "ai-factory/runs"
+
+
+@contextmanager
+def lock():
+    folder = root()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (folder / ".lock").open("a") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        yield
+
+
+def directory(run_id):
+    if not re.fullmatch("[0-9a-f]{32}", run_id):
+        raise ValueError("Ungültige Run-ID")
+    return root() / run_id
+
+
+def write(path, data):
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(data)
+    temporary.replace(path)
+
+
+def save(run, **changes):
+    run.update(changes, updated=now())
+    write(directory(run["id"]) / "status.json", json.dumps(run, indent=2))
+
+
+def load(run_id):
+    return json.loads((directory(run_id) / "status.json").read_text())
+
+
+def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=None):
+    if not 1 <= timeout <= 1200:
+        raise ValueError("Timeout muss zwischen 1 und 1200 Sekunden liegen")
+    if snapshot:
+        ticket, tree = snapshot
+        if not profile or ticket["role"] != "architecture" or case != "github":
+            raise ValueError("Ungültiger Snapshot-Auftrag")
+    else:
+        ticket, tree = policy.fixture(case), policy.FIXTURES / "tree"
+    active = [r for r in all_runs() if r["state"] in ACTIVE]
+    if len(active) >= 2:
+        raise ValueError("Beide Slots belegt")
+    for run in active:
+        if ticket["repo"] != run["repo"]:
+            continue
+        if ticket["issue"] == run["issue"] or set(ticket["paths"]) & set(run["scope"]):
+            raise ValueError("Aufgabe oder Schreibpfad bereits aktiv")
+    if profile:
+        if not snapshot and (case != "architecture-ok" or ticket["paths"] != [policy.ADR]):
+            raise ValueError("Codex ist nur für architecture-ok zugelassen")
+        cli.verify(profile)
+        ticket["profile"] = profile
+    run_id = run_id or uuid.uuid4().hex
+    folder = directory(run_id)
+    folder.mkdir(mode=0o700)
+    source = folder / "source"
+    shutil.copytree(tree, source / "tree", symlinks=True)
+    if policy.digest(policy.snapshot(source / "tree")) != ticket.get("tree_hash", ticket["base_sha"]):
+        raise ValueError("Arbeitskopie weicht von geprüfter Basis ab")
+    if profile:
+        (source / "schema.json").write_text(json.dumps(cli.EDIT_SCHEMA if snapshot else cli.SCHEMA))
+    from . import branches, github, lifecycle
+    ticket.update(id=run_id, captured=now())
+    ticket["branches"] = branches.assign(ticket, github.settings())
+    (source / "input.json").write_text(json.dumps(ticket, indent=2))
+    run = {key: ticket[key] for key in ("id", "repo", "role", "issue", "base_sha", "pr_head")}
+    requested = profile or {"provider": "fake"}
+    run.update(mode="github" if snapshot else "fixture", snapshot=ticket.get("snapshot"),
+               profile=requested, requested_profile=requested,
+               branches=ticket["branches"], effective_profile=None, profile_reason=reason, scope=ticket["paths"],
+               timeout=timeout, created=now(), input_hash=policy.digest(ticket),
+               container=None, exit_code=None, checks=[], links=[], artifacts=str(folder))
+    save(run, state="queued")
+    if snapshot:
+        lifecycle.claim(run)
+    try:
+        cid = runtime.create(run_id, timeout, codex=bool(profile), mode=run["mode"])
+        save(run, container=cid)
+        runtime.start(cid, source)
+        save(run, state="running", started=now())
+        if snapshot:
+            lifecycle.sync(run)
+    except (RuntimeError, OSError) as exc:
+        save(run, error=str(exc))
+        if not run["container"] and "Zeitlimit" not in str(exc):
+            save(run, state="failed")
+            if snapshot:
+                lifecycle.sync(run)
+            return run
+        return refresh(run_id)
+    return run
+
+
+def validate(run):
+    folder = directory(run["id"])
+    source = folder / "source"
+    ticket = json.loads((source / "input.json").read_text())
+    if policy.digest(ticket) != run["input_hash"]:
+        raise ValueError("Ticket nachträglich verändert")
+    output = folder / "output"
+    if not output.exists():
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            stage = Path(temp) / "output"
+            stage.mkdir()
+            runtime.collect(run["container"], stage)
+            stage.rename(output)
+    result = json.loads((output / "result.json").read_text())
+    before = policy.snapshot(source / "tree")
+    after = policy.snapshot(output / "tree")
+    outcome = policy.validate(ticket, before, after, result)
+    if run["mode"] == "github" and outcome.get("changed"):
+        outcome["state"] = "ready_for_publish"
+    outcome["effective_profile"] = result.get("effective", {"provider": "fake"})
+    write(folder / "changes.diff", policy.diff(before, after))
+    return dict(**outcome, checks=["input", "base", "paths", "modes", "result"],
+                output_hash=policy.digest([after, result]))
+
+
+def cleanup(run):
+    if not run["container"] or run.get("removed"):
+        return
+    try:
+        runtime.remove(run["container"])
+    except FileNotFoundError:
+        pass
+    except RuntimeError as exc:
+        save(run, cleanup_error=str(exc))
+        return
+    run.pop("cleanup_error", None)
+    save(run, removed=True)
+
+
+def refresh(run_id, stop=False):
+    run = load(run_id)
+    if run["state"] not in ACTIVE:
+        cleanup(run)
+        return run
+    cid = run["container"] or "factory-" + run_id
+    folder = directory(run_id)
+    try:
+        state = runtime.inspect(cid, run_id, run["mode"])
+        if not run["container"]:
+            save(run, container=cid)
+        if state["Running"]:
+            if not stop and run["state"] != "stopping":
+                if run["state"] == "queued":
+                    save(run, state="running")
+                return run
+            save(run, state="stopping")
+            runtime.stop(cid)
+            state = runtime.inspect(cid, run_id, run["mode"])
+            if state["Running"]:
+                return run
+        write(folder / "logs.txt", runtime.logs(cid))
+        code = state["ExitCode"]
+        save(run, exit_code=code, container_status=state["Status"], finished=state["FinishedAt"])
+        if state["Status"] != "exited":
+            save(run, state="failed", error=run.get("error", "Container nicht gestartet"))
+        elif run["state"] == "stopping":
+            save(run, state="cancelled")
+        elif code == 124:
+            save(run, state="timed_out")
+        elif code:
+            error = f"Worker-Exit {code}"
+            if run["profile"]["provider"] == "codex":
+                error = cli.ERRORS.get(code, error)
+            save(run, state="failed", error=error)
+        else:
+            save(run, state="validating")
+            try:
+                save(run, **validate(run))
+            except (ValueError, OSError, tarfile.TarError, RecursionError) as exc:
+                save(run, state="failed", error=str(exc))
+    except FileNotFoundError:
+        save(run, state="failed", error=run.get("error", "Container ohne Ergebnis verschwunden"),
+             removed=True)
+    cleanup(run)
+    if run["mode"] == "github":
+        from . import lifecycle
+        lifecycle.sync(run)
+    return run
+
+
+def all_runs():
+    return [refresh(path.parent.name) for path in sorted(root().glob("*/status.json"))]
+
+
+def artifact(run, name):
+    if name == "logs" and run["state"] == "running":
+        return runtime.logs(run["container"])
+    if name == "diff" and run["state"] not in ("ready_for_publish", "succeeded"):
+        raise ValueError("Kein validierter Diff verfügbar")
+    path = directory(run["id"]) / {"diff": "changes.diff", "logs": "logs.txt"}[name]
+    return path.read_text() if path.exists() else ""
+
+
+def purge(run):
+    if run["state"] in ACTIVE or (run["container"] and not run.get("removed")):
+        raise ValueError("Run noch aktiv oder Container nicht aufgeräumt")
+    shutil.rmtree(directory(run["id"]))
+    return {"deleted": run["id"]}

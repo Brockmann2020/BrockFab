@@ -1,0 +1,8 @@
+[Unit]
+Description=Sync Noesis issues every five minutes
+[Timer]
+OnStartupSec=1min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+[Install]
+WantedBy=timers.target
