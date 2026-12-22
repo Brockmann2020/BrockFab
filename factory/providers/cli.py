@@ -24,6 +24,15 @@ EDIT_SCHEMA = {
                        "properties": {key: {"type": "string"} for key in ("path", "old", "new")}
                    }}}
 }
+def worker_schema(role, edits):
+    from ..policy import REPORT_FIELDS
+    base = EDIT_SCHEMA if edits else SCHEMA
+    fields = REPORT_FIELDS[role]
+    report = {"type": "object", "additionalProperties": False, "required": list(fields),
+              "properties": {key: {"type": "string"} for key in fields}}
+    return {**base, "properties": {**base["properties"], "summary": report}}
+
+
 ERRORS = {
     10: "ChatGPT-Gerätelogin fehlt. bash docker/login-codex.sh ausführen.",
     11: "ChatGPT Plus im Worker nicht bestätigt",

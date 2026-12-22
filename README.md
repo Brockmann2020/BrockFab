@@ -232,3 +232,20 @@ und erst dann `recover RUN_ID --release` ausführen. Unklare Schreibantworten
 ohne nachweisbare Zuordnung bleiben angehalten. Keine automatische Reparatur.
 `sync RUN_ID` ist auf die konkrete Zuweisung begrenzt. GitHub bzw. der Mensch
 verantwortet Done. Kein Statusspiegel. Review bleibt deaktiviert.
+
+## Reviewed worker results and cancellation
+
+New Codex runs use a versioned per-role summary object. The host renders its fields
+as Markdown. Evidence references in summaries use supplied paths and sections.
+Only the host adds GitHub links. Rebuild the worker image after changing the adapter.
+
+For a scheduled needs_input result the host checks the original issue, scope,
+question and ownership, posts one marked question, then sets Blocked. Review
+the question, update the issue and any matching local scope hash, then return
+the issue to Todo. Unconfirmed writes or rejected content require inspection
+in `jobs` before recovery. Never retry a comment blindly.
+
+To revoke a held, unpublished result, move its issue to Backlog and run
+`python3 -m factory recover RUN_ID --discard` with the scheduler stopped.
+This preserves evidence and releases the claim. It refuses pending or started
+remote writes. Reconcile such operations manually. No remote artifact is deleted.

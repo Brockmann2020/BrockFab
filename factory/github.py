@@ -136,7 +136,7 @@ def proposal(run):
     return dict(mode="simulation", repo=run["repo"], run=run["id"], checks=run["checks"],
                 input_hash=run["input_hash"], output_hash=run["output_hash"],
                 branches=branches(run, before, after),
-                summary=result["summary"], findings=run["role"]=="investigative")
+                summary=outcome["summary"], findings=run["role"]=="investigative")
 
 
 def apply(plan, remote, persist):

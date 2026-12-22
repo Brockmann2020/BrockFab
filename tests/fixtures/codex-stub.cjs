@@ -1,5 +1,6 @@
 // Offline app-server peer for the container protocol test.
 const {createInterface} = require("node:readline");
+let role;
 const send = message => console.log(JSON.stringify(message));
 createInterface({input: process.stdin}).on("line", line => {
   const {id, method, params} = JSON.parse(line);
@@ -14,8 +15,9 @@ createInterface({input: process.stdin}).on("line", line => {
       return reply({data: [{model: "gpt-6.2-sol", displayName: "Test Sol",
         supportedReasoningEfforts: [{reasoningEffort: "high"}]}]});
     case "thread/start":
+      role = params.developerInstructions.includes("# Investigative Agent") ? "investigative" : "architecture";
       if (params.serviceTier !== "default" || !params.ephemeral || params.sandbox !== "read-only" ||
-          !params.developerInstructions.includes("Architecture Agent")) process.exit(1);
+          !(role === "investigative" || params.developerInstructions.includes("# Architecture Agent"))) process.exit(1);
       return reply({thread: {id: "local"}, modelProvider: "openai", model: params.model,
         serviceTier: process.env.MISMATCH === "speed" ? "priority" : null,
         reasoningEffort: process.env.MISMATCH === "effort" ? "low" : params.config.model_reasoning_effort});
@@ -28,9 +30,11 @@ createInterface({input: process.stdin}).on("line", line => {
           context.sources["docs/spike.md"] !== "text" || context.rules["AGENTS.md"] !== "text")) {
         process.exit(1);
       }
+      const fields = params.outputSchema.properties.summary.required;
+      if (fields.includes("observations") !== (role === "investigative")) process.exit(1);
       const result = {
         status: "ok", question: "",
-        summary: "## Summary\n## Changes\n## Verification\n## Known limitations\n## Open questions",
+        summary: Object.fromEntries(fields.map(key => [key, "Offline " + key])),
         markdown: "Status: Draft\n[Constraints](../constraints.md)\n[Spike](../spike.md)\n"
       };
       if (params.outputSchema.properties.edits) {

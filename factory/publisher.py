@@ -172,6 +172,24 @@ def authorize(run, plan):
         raise ValueError("Issue geändert")
 
 
+def ask(run):
+    """Post one validated question without treating it as a completed result."""
+    if run["state"] != "needs_input" or not automatic(run):
+        raise ValueError("Keine autorisierte Rückfrage")
+    author = github.settings()["publishers"][run["repo"]]["login"]
+    marker = f"<!-- factory-question:{run['id']} -->"
+    question = safe_text(run["question"])
+    plan = dict(repo=run["repo"], issue=run["issue"], author={"login": author},
+                marker=marker, comment=f"{marker}\nInput required\n\n{question}")
+    def check():
+        authorize(run, plan)
+        if runs.validate(run).get("question") != question:
+            raise ValueError("Rückfrage verändert")
+    check()
+    cid = comment(run, plan, [], check)
+    runs.save(run, question_id=cid, comment_pending=False)
+
+
 def publish(run, approval):
     if run["state"] == "succeeded":
         return reconcile(run)
@@ -218,6 +236,7 @@ def publish(run, approval):
         expected = run.get("publication_sha") if endpoint.endswith("/pulls") else None
         if head(root, branch) != expected:
             raise ValueError("Branch-Kollision")
+        runs.save(run, write_started=True)
         return post(endpoint, payload)
 
     pulls = prepare.get(f"{root}/pulls?{query}")

@@ -16,6 +16,26 @@ CASES = ("architecture-ok", "forbidden-code", "forbidden-path", "missing-scope",
 ROLES = ("architecture", "investigative", "coding")
 
 
+REPORT_VERSION = 2
+REPORT_FIELDS = {
+    "architecture": ("summary", "changes", "rationale", "evidence", "verification",
+                     "known_limitations", "open_questions"),
+    "coding": ("summary", "changes", "passed_checks", "failed_checks", "skipped_checks",
+               "known_limitations", "open_questions"),
+    "investigative": ("question_and_scope", "method_and_environment", "observations",
+                      "interpretation", "limitations", "conclusions", "reproduction", "references"),
+}
+
+
+def report_text(role, value):
+    fields = REPORT_FIELDS[role]
+    if not isinstance(value, dict) or set(value) != set(fields) or any(
+            not isinstance(value[k], str) or not value[k].strip() for k in fields):
+        raise ValueError("Abschlussbericht unvollständig")
+    return "\n\n".join(f"## {key.replace('_', ' ').capitalize()}\n{value[key].strip()}"
+                        for key in fields)
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
@@ -147,13 +167,16 @@ def validate(ticket, before, after, result):
             raise ValueError("Ungültige Rückfrage")
         return {"state": "needs_input", "question": question, "scope": ticket["paths"]}
     findings = result.get("findings")
-    if (result.get("status") != "ok" or not isinstance(result.get("summary"), str)
-            or not result["summary"].strip() or not isinstance(findings, list)
+    summary = result.get("summary")
+    if ticket.get("report_version") == REPORT_VERSION:
+        summary = report_text(role, summary)
+    if (result.get("status") != "ok" or not isinstance(summary, str)
+            or not summary.strip() or not isinstance(findings, list)
             or findings):
         raise ValueError("Ungültiges Worker-Ergebnis")
     if role == "architecture" and not ticket["paths"]:
         raise ValueError("Scope fehlt")
-    if ticket.get("profile"):
+    if ticket.get("profile") and "report_version" not in ticket:
         if not all("## " + section in result["summary"] for section in
                    ("Summary", "Changes", "Verification", "Known limitations", "Open questions")):
             raise ValueError("Abschlussbericht unvollständig")
@@ -174,7 +197,6 @@ def validate(ticket, before, after, result):
             expected.add("experiment.py")
         if set(changed) != expected or not expected <= after.keys():
             raise ValueError("Experiment oder Bericht fehlt oder ist unzulässig")
-    summary = result["summary"] if changed else "Leerer Diff, kein PR"
     outcome = dict(state="succeeded", changed=changed, summary=summary, findings=findings)
     if ticket.get("repo") == "brockmann2020/noesis" and ticket["issue"] == 20:
         outcome["verified_links"] = check_links(before, after, changed)

@@ -161,9 +161,10 @@ class DockerTests(unittest.TestCase):
         shutil.copytree(policy.FIXTURES / "tree", source / "tree")
         shutil.copyfile(policy.FIXTURES / "codex-stub.cjs", source / "stub.cjs")
         ticket = policy.fixture("architecture-ok")
+        ticket["report_version"] = policy.REPORT_VERSION
         ticket["profile"] = dict(provider="codex", model="gpt-6.2-sol", effort="high", service_tier="default")
         (source / "input.json").write_text(json.dumps(ticket))
-        (source / "schema.json").write_text(json.dumps(cli.SCHEMA))
+        (source / "schema.json").write_text(json.dumps(cli.worker_schema("architecture", False)))
         for mismatch, code in (("effort", "12"), ("speed", "18"), ("", "0")):
             cid = offline_codex(mismatch)
             self.addCleanup(runtime.remove, cid)

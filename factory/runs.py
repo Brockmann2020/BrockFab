@@ -93,7 +93,9 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
     if policy.digest(policy.snapshot(source / "tree")) != ticket.get("tree_hash", ticket["base_sha"]):
         raise ValueError("Arbeitskopie weicht von geprüfter Basis ab")
     if profile:
-        (source / "schema.json").write_text(json.dumps(cli.EDIT_SCHEMA if snapshot else cli.SCHEMA))
+        ticket["report_version"] = policy.REPORT_VERSION
+        schema = cli.worker_schema(ticket["role"], bool(snapshot))
+        (source / "schema.json").write_text(json.dumps(schema))
     from . import branches, github, lifecycle
     ticket.update(id=run_id, captured=now())
     if not snapshot:
@@ -153,7 +155,7 @@ def validate(run):
     if run["mode"] == "github" and outcome["state"] == "succeeded" and (outcome.get("changed") or ticket.get("result_mode") == "comment"):
         outcome["state"] = "ready_for_publish"
     if run["mode"] == "github" and outcome["state"] == "succeeded" and not outcome["changed"]:
-        outcome.update(state="needs_input", question="Keine Änderung. Manuelle Abnahme erforderlich.")
+        outcome.update(state="needs_input", question="No changes required. Please review this outcome.\n\n" + outcome["summary"])
     outcome["effective_profile"] = result.get("effective", {"provider": "fake"})
     write(folder / "changes.diff", policy.diff(before, after))
     return dict(**outcome, checks=["input", "base", "paths", "modes", "result"],
@@ -219,7 +221,7 @@ def refresh(run_id, stop=False):
         save(run, state="failed", error=run.get("error", "Container ohne Ergebnis verschwunden"),
              removed=True)
     cleanup(run)
-    if run["mode"] == "github":
+    if run["mode"] == "github" and not (run.get("admission") and run["state"] == "needs_input"):
         from . import lifecycle
         lifecycle.sync(run)
     return run

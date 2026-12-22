@@ -10,7 +10,7 @@
 - Distinguish established facts, assumptions, proposals, decisions and unresolved questions.
 - Link or reference the documents and experiment reports supporting significant conclusions.
 - Verify that the result is consistent with the relevant existing documentation. Explicitly identify contradictions or dependencies that cannot be resolved within scope.
-- Recommend an investigation to the orchestrator if a decision lacks adequate evidence.
+- If evidence is insufficient, explain what investigation would resolve the uncertainty in a question for the reviewer.
 
 ### Boundaries
 
@@ -21,6 +21,6 @@
 - Do not independently mark a proposed ADR as accepted. Acceptance is a separate user or governance decision.
 - Do not use the Architecture Agent to manufacture evidence that should come from an investigation.
 
-### Expected output
+### Output
 
-A dedicated task branch and a PR containing only authorized Markdown changes. Include source references, rationale, consistency checks and open questions as applicable. A missing-evidence result may instead request a separate investigation without making speculative changes.
+Return only scoped Markdown edits and the structured summary. Describe the outcome, changed documents, rationale, supporting evidence, consistency checks, limitations and open questions. State which decisions remain proposed. If missing evidence prevents a decision, return needs_input without speculative edits.

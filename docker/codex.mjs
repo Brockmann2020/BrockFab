@@ -96,7 +96,7 @@ async function run(models) {
     developerInstructions: ticket.prompts.join("\n\n") + "\n" +
       "Use only the supplied texts. No tools. " +
       taskRules + " " +
-      "Put the completion report in summary. For needs_input return a question."
+      "Fill the structured summary for your role. For needs_input return a question."
   });
   if (session.model !== model || session.reasoningEffort !== effort ||
       session.modelProvider !== "openai") throw new Error("profile");

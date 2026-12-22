@@ -23,6 +23,58 @@ class BoardTests(unittest.TestCase):
         self.db = scheduler.registry()
         self.addCleanup(self.db.close)
 
+    def test_discard_revoked_result(self):
+        from factory import runs
+        admission = row()
+        rid = scheduler.claim(self.db, admission)
+        scheduler.mark(self.db, rid, "held")
+        job = self.db.execute("SELECT * FROM jobs").fetchone()
+        runs.directory(rid).mkdir(parents=True)
+        run = dict(id=rid, admission=admission, state="ready_for_publish")
+        runs.save(run)
+        with patch("factory.lifecycle.guard", return_value={}), patch.object(board, "observe") as observe:
+            observe.return_value = {"status": "In Progress"}
+            with self.assertRaises(ValueError):
+                scheduler.discard(self.db, job)
+            observe.return_value = {"status": "Backlog"}
+            for key in ("write_started", "comment_pending", "publication_sha", "pr_pending"):
+                runs.save(dict(run), **{key: True})
+                with self.assertRaises(ValueError):
+                    scheduler.discard(self.db, job)
+            runs.save(run)
+            scheduler.discard(self.db, job)
+        self.assertEqual(runs.load(rid)["state"], "discarded")
+        self.assertEqual(scheduler.status(self.db)[0]["state"], "cancelled")
+        self.assertNotEqual(scheduler.claim(self.db, admission), rid)
+
+    def test_question_retry(self):
+        from factory import runs
+        repo = "owner/project"
+        self.config["publishers"][repo] = dict(login="test", auto_publish=True)
+        run = dict(id="a"*32, issue=1, repo=repo, mode="github", role="architecture",
+                   admission=row(), state="needs_input", question="Which file?")
+        runs.directory(run["id"]).mkdir(parents=True)
+        comments = []
+
+        def post(endpoint, payload):
+            self.assertEqual(endpoint, "repos/owner/project/issues/1/comments")
+            comments.append(dict(payload, id=7, user={"login": "test"}))
+            raise RuntimeError("interrupted")
+
+        with patch.object(github, "settings", return_value=self.config), \
+                patch.object(publisher, "authorize"), patch.object(runs, "validate", return_value=run), \
+                patch("factory.prepare.get", return_value=comments), patch.object(publisher, "post", post):
+            with self.assertRaises(ValueError):
+                publisher.ask(dict(run, question="Closes #7"))
+            with self.assertRaises(RuntimeError):
+                publisher.ask(run)
+            run = runs.load(run["id"])
+            publisher.ask(run)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("Which file?", comments[0]["body"])
+        self.assertEqual(run["question_id"], 7)
+        self.assertNotIn("comment_id", run)
+
     def test_eligibility(self):
         for arg in [dict(status=x) for x in ("Blocked","Backlog","In Progress","In Review","Done")] + [
                 dict(state="CLOSED"),dict(repo="foreign/repo"),dict(dependencies=1)]:

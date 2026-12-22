@@ -119,11 +119,35 @@ class GithubTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             github.branches(dict(role="review", issue=1, id="id", base_sha="base"), {}, {})
 
+    def test_role_reports(self):
+        for role in policy.ROLES:
+            schema = cli.worker_schema(role, True)["properties"]["summary"]
+            report = dict.fromkeys(schema["required"], "Verified")
+            self.assertIn("Verified", policy.report_text(role, report))
+            for other in set(policy.ROLES) - {role}:
+                with self.assertRaises(ValueError):
+                    policy.report_text(other, report)
+            report[next(iter(report))] = " "
+            with self.assertRaises(ValueError):
+                policy.report_text(role, report)
+
+    def test_findings_survive_empty_diff(self):
+        ticket = policy.fixture("investigative-comment")
+        ticket.update(report_version=policy.REPORT_VERSION, profile={"provider": "codex"})
+        tree = policy.snapshot(policy.FIXTURES / "tree")
+        report = dict.fromkeys(policy.REPORT_FIELDS["investigative"], "Observed evidence")
+        result = dict(status="ok", summary=report, findings=[], effective=ticket["profile"])
+        outcome = policy.validate(ticket, tree, tree, result)
+        self.assertEqual(outcome["changed"], [])
+        self.assertIn("## Observations\nObserved evidence", outcome["summary"])
+
     def test_prompts(self):
         for case in ("architecture-ok", "coding", "investigative", "investigative-docs"):
             ticket = policy.fixture(case)
             common, role = ticket["prompts"]
-            self.assertIn("## Verification", common)
+            self.assertIn("needs_input", common)
+            self.assertIn("Never merge", common)
+            self.assertNotIn("to the orchestrator", role)
             self.assertIn(ticket["role"].capitalize() + " Agent", role)
             self.assertNotIn("gpt-6", common + role)
             self.assertNotIn(ticket["body"], role)

@@ -15,11 +15,13 @@
 ### Boundaries
 
 - Do not introduce unrelated refactoring, speculative features or unnecessary dependencies.
-- Do not make independent architectural or product decisions that exceed the issue's authority. Raise inconsistencies or missing prerequisites with the orchestrator.
+- Do not make independent architectural or product decisions that exceed the issue's authority. Return needs_input for missing prerequisites or conflicting requirements.
 - Do not modify an ADR or specification merely to make it agree with a divergent implementation. Request an explicit revision or clarification.
 - Do not disable tests, weaken security checks or alter acceptance criteria to make a task appear complete.
 - Write meaningful code comments sparingly, in English.
 
-### Expected output
+### Output
 
-A dedicated task branch and a PR with the implementation, appropriate tests and relevant documentation. The completion report must describe actual validation, any failed or skipped checks and remaining concerns.
+Use only the execution tools and dependencies explicitly available in this job. Never access host services, credentials or GitHub, enable networking, install unapproved dependencies or bypass isolation. Report missing tools or network access as limitations. If required work cannot proceed, return needs_input and describe the missing prerequisite. Never present partial work as complete.
+
+Return the scoped implementation and test changes with a structured summary. Distinguish passed, failed and unavailable checks and describe residual risks and incomplete acceptance criteria.

@@ -200,6 +200,12 @@ def reconcile(db, job, config):
         if run["state"] in runs.ACTIVE:
             mark(db,rid,"running")
             return
+        if run["state"] == "needs_input":
+            from . import lifecycle
+            if not run.get("question_id"):
+                mark(db, rid, "publishing")
+                publisher.ask(run)
+            lifecycle.sync(run)
         if run["state"] == "ready_for_publish":
             mark(db,rid,"publishing")
             if not publisher.automatic(run):
@@ -274,6 +280,30 @@ def tick(config, db):
     return status(db)
 
 
+def discard(db, job):
+    """Retain the audit trail and release a revoked, unpublished result."""
+    rid = job["id"]
+    with runs.lock():
+        run = runs.load(rid)
+        if run["state"] == "discarded":
+            mark(db, rid, "cancelled")
+            return
+        if run["state"] != "ready_for_publish" or run.get("admission") != json.loads(job["admission"]):
+            raise ValueError("Kein unveröffentlichtes Ergebnis")
+        from . import lifecycle
+        ticket = lifecycle.guard(run)
+        if any(run.get(key) for key in ("write_started", "tree_sha", "publication_sha",
+                "pr_pending", "pr", "links", "comment_pending", "comment_id", "question_id")):
+            raise ValueError("Remote-Schreibzugriff zuerst manuell abgleichen")
+        if run.get("publication_plan") and "report_version" not in ticket:
+            raise ValueError("Historische Veröffentlichung manuell abgleichen")
+        current = board.observe(run)
+        if current["status"] != "Backlog":
+            raise ValueError("Freigabe zuerst durch Backlog widerrufen")
+        runs.save(run, state="discarded", discarded_at=runs.now())
+        mark(db, rid, "cancelled")
+
+
 def status(db):
     return [dict(x) for x in db.execute("SELECT id,issue,state,updated,error,attempt FROM jobs")]
 
@@ -303,7 +333,9 @@ def command(args):
                 if not job or job["state"] not in ("held","blocked"):
                     raise ValueError("Kein angehaltener Auftrag")
                 run = runs.directory(args.id)/"status.json"
-                if args.release:
+                if args.discard:
+                    discard(db, job)
+                elif args.release:
                     if run.exists() and runs.load(args.id)["state"] in runs.ACTIVE | {"ready_for_publish","succeeded"}:
                         raise ValueError("Aktiver Lauf oder ausstehende Veröffentlichung")
                     if board.observe(dict(repo=json.loads(job["admission"])["repo"],
