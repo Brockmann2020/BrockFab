@@ -17,7 +17,9 @@ def parser():
     action = recover.add_mutually_exclusive_group()
     action.add_argument("--release", action="store_true")
     action.add_argument("--discard", action="store_true")
-    commands.add_parser("doctor").add_argument("--providers", action="store_true")
+    doctor = commands.add_parser("doctor")
+    doctor.add_argument("--providers", action="store_true")
+    doctor.add_argument("--sbx", action="store_true")
     commands.add_parser("list")
     check = commands.add_parser("check-profile")
     check.add_argument("--role", choices=policy.ROLES, default="architecture")
@@ -63,10 +65,18 @@ def parser():
 def execute(args):
     command = args.command
     if command == "doctor":
-        return runtime.doctor(args.providers)
+        report = runtime.doctor(args.providers)
+        if args.sbx:
+            from . import coding
+            report["sbx"] = coding.readiness(github.settings())
+            report["ready"] = report["ready"] and report["sbx"]["ready"]
+        return report
     if command == "check-profile":
         profile = providers.resolve(github.settings(), args.role, args.profile, args.reason,
                                     fixture=args.fixture)
+        if args.role == "coding":
+            from . import controller
+            return controller.check_profile(github.settings().get("sbx",{}), profile)
         return providers.verify(profile)
     if command == "prepare":
         from .prepare import prepare

@@ -8,7 +8,7 @@ from argparse import Namespace
 from pathlib import Path
 from urllib.parse import quote
 
-from . import branches, github, policy, runs
+from . import branches, coding_scope, github, policy, runs
 
 
 def get(endpoint):
@@ -22,12 +22,15 @@ def get(endpoint):
     return json.loads(proc.stdout)
 
 
-def sources(repo, sha, evidence, allowed):
+def sources(repo, sha, evidence, allowed, coding=None):
     tree = get(f"repos/{repo}/git/trees/{sha}?recursive=1")
     if tree.get("truncated"):
         raise ValueError("Unvollständiger Git-Baum")
     entries = {item["path"]: item for item in tree["tree"]}
+    cap = coding_scope.limits(coding or {})
     requested = set(evidence) | set(allowed)
+    if coding is not None:
+        requested.update(coding_scope.select(tree["tree"], evidence, allowed, coding))
     for name in list(requested):
         for parent in Path(name).parents:
             if str(parent) in entries and entries[str(parent)]["type"] != "tree":
@@ -44,7 +47,7 @@ def sources(repo, sha, evidence, allowed):
         if not item or item["type"] != "blob" or item["mode"] != "100644":
             raise ValueError(f"Normale Quelldatei erforderlich: {name}")
         total += item["size"]
-        if total > 2_000_000 or len(files) >= 50:
+        if total > cap["input_bytes"] or len(files) >= (cap["files"] if coding else 50):
             raise ValueError("Zu viele oder zu große Belege")
         blob = get(f"repos/{repo}/git/blobs/{item['sha']}")
         if blob["sha"] != item["sha"] or blob["encoding"] != "base64":
@@ -53,19 +56,19 @@ def sources(repo, sha, evidence, allowed):
         if len(data) != item["size"] or b"\0" in data:
             raise ValueError("Ungültige Textquelle")
         files[name] = data.decode()
+        if coding is not None:
+            coding_scope.text(name, files[name])
     return files
 
 
 def capture(args, frozen=None):
     repo = github.repository(args.repo)
-    if repo not in [github.repository(name) for name in github.settings()["repositories"]]:
+    config = github.settings()
+    if repo not in [github.repository(name) for name in config["repositories"]]:
         raise ValueError("Keine Lesefreigabe für dieses Repo")
     number = github.number(repo, args.issue, "issues")
     allowed = sorted(set(map(policy.safe_path, args.path)))
     evidence = sorted(set(map(policy.safe_path, args.source)))
-    if any(not name.endswith(".md") or Path(name).name.casefold() == "agents.md"
-                          for name in allowed):
-        raise ValueError("Explizite Markdown-Ziele erforderlich")
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", args.base) or ".." in args.base:
         raise ValueError("Ungültiger Basisbranch")
     project = get(f"repos/{repo}")
@@ -75,10 +78,20 @@ def capture(args, frozen=None):
     if ("pull_request" in issue or issue["state"] != "open" or
             issue["html_url"].lower() != f"https://github.com/{repo}/issues/{number}"):
         raise ValueError("Offenes Issue im Zielrepo erforderlich")
-    rules = github.settings().get("branches", {}).get(repo, {}) if frozen is None else frozen
+    rules = config.get("branches", {}).get(repo, {}) if frozen is None else frozen
     task = branches.request(issue, allowed, rules)
-    if task["role"] == "coding" or task["result_mode"] in ("experiment", "both"):
+    coding = None
+    if task["role"] == "coding":
+        if config.get("sbx", {}).get("enabled") is not True:
+            raise ValueError("Coding-Sandbox deaktiviert")
+        coding = coding_scope.profile(config, repo)
+        coding_scope.text("Issue", issue["title"] + "\n" + (issue["body"] or ""))
+        coding_scope.targets(allowed, coding)
+        task.update(coding_scope=coding, backend="sbx")
+    elif task["result_mode"] in ("experiment", "both"):
         raise ValueError("Shell-Isolation fehlt")
+    elif any(not name.endswith(".md") or Path(name).name.casefold() == "agents.md" for name in allowed):
+        raise ValueError("Explizite Markdown-Ziele erforderlich")
     if task["result_mode"] == "comment":
         if allowed or not evidence:
             raise ValueError("Recherche benötigt Lesequellen ohne Schreibziele")
@@ -88,7 +101,7 @@ def capture(args, frozen=None):
     sha = branch["commit"]["sha"]
     if branch["name"] != args.base or not re.fullmatch("[a-f0-9]{40}", sha):
         raise ValueError("Basisbranch stimmt nicht überein")
-    files = sources(repo, sha, evidence, allowed)
+    files = sources(repo, sha, evidence, allowed, coding)
     if not files:
         raise ValueError("Keine lesbaren Quellen")
     ticket = dict(repo=repo, issue=number, **task, repo_id=project["node_id"], issue_id=issue["node_id"],
@@ -98,7 +111,7 @@ def capture(args, frozen=None):
                   default_branch=project["default_branch"], sources_hash=policy.digest(files),
                   prompts=[(policy.ROOT / f"prompts/{role}.md").read_text()
                            for role in ("common", task["role"])])
-    branches.freeze(ticket, github.settings())
+    branches.freeze(ticket, config)
     return ticket, files
 
 

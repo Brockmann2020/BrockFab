@@ -76,5 +76,36 @@
     },
     "scopes": {},
     "schema": {}
+  },
+  "sbx": {
+    "enabled": false,
+    "isolation_verified": false,
+    "version": "0.57.0",
+    "template": "",
+    "provider_image": "",
+    "cpus": 2,
+    "memory_mib": 2048,
+    "repositories": {
+      "owner/example": {
+        "publish": [
+          "src/",
+          "tests/"
+        ],
+        "exclude": [
+          "private/"
+        ],
+        "checks": [
+          "python3 -B -m unittest discover -s tests -q"
+        ],
+        "allow_delete": false,
+        "limits": {
+          "files": 256,
+          "file_bytes": 512000,
+          "input_bytes": 2000000,
+          "change_bytes": 2000000,
+          "command_bytes": 65536
+        }
+      }
+    }
   }
 }

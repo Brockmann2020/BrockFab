@@ -4,12 +4,14 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from pathlib import Path
 
 from .policy import safe_path
 
 IMAGE = "ai-factory-fixture:local"
 ARCHITECTURE = "ai-factory-architecture:local"
-CODEX_HOME = "type=volume,src=ai-factory-codex-home,dst=/home/node"
+CODEX_VOLUME = "ai-factory-codex-home"
+CODEX_HOME = f"type=volume,src={CODEX_VOLUME},dst=/home/node"
 LIMIT = 8 * 1024 * 1024
 
 
@@ -140,3 +142,53 @@ def unpack(stream, target):
                 raise ValueError("Link oder Dateityp unzulässig")
     if not (target / "tree").is_dir() or not (target / "result.json").is_file():
         raise ValueError("Ergebnis fehlt")
+
+
+def backend(run):
+    """Select the frozen job adapter. Only historical non-Coding jobs may omit backend."""
+    kind = run.get("backend", "docker")
+    if run["mode"] == "github" and run["role"] == "coding":
+        if kind != "sbx":
+            raise ValueError("Scheduled Coding requires sbx")
+        from .coding import SandboxJob
+        return SandboxJob(run)
+    if kind != "docker":
+        raise ValueError("Unknown or incompatible worker backend")
+    return DockerJob(run)
+
+
+class DockerJob:
+    """One container per job. start transfers inputs before invoking the entry point."""
+    def __init__(self, run):
+        self.run = run
+        self.cid = run.get("container") or "factory-" + run["id"]
+
+    def ready(self):
+        if self.run["profile"]["provider"] != "fake":
+            from .providers import cli
+            cli.verify(self.run["profile"])
+
+    def create(self):
+        r = self.run
+        self.cid = create(r["id"], r["timeout"], codex=r["profile"]["provider"] != "fake", mode=r["mode"])
+        return self.cid
+
+    def start(self, source):
+        start(self.cid, source)
+
+    def inspect(self):
+        return inspect(self.cid, self.run["id"], self.run["mode"])
+
+    def cancel(self):
+        stop(self.cid)
+
+    def collect(self, output):
+        if not output.exists():
+            with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+                stage = Path(temp) / "output"
+                stage.mkdir()
+                collect(self.cid, stage)
+                stage.rename(output)
+
+    def cleanup(self):
+        remove(self.cid)

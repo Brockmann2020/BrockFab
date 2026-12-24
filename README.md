@@ -71,6 +71,20 @@ ist flüchtig. Der Host liest ausschließlich die Ausgabe unter /job und
 übernimmt nur definierte Logmeldungen. Beide Worker begrenzen die Laufzeit im Container.
 Für fremden Code und freien Provider-Egress ist dieser Betrieb ungeeignet.
 
+## Isolierte Coding-Worker
+
+Feature und Bug benötigen einen bestätigten Todo-Auftrag, eine separat
+geprüfte lokale Docker Sandbox und einen freigegebenen Codex-Client. Der
+Ausführungsweg ist standardmäßig gesperrt. `python3 -B -m factory doctor --sbx`
+zeigt fehlende Voraussetzungen. Der normale Docker-Test verwendet nur
+synthetische Tickets. Die [Anleitung für Coding](docs/CODING-SANDBOX.md)
+beschreibt Einrichtung, Grenzen, VM-Tests und Wiederaufnahme.
+
+Für Coding enthält der Snapshot den gesamten bereinigten Git-Baum. Die
+`sources` im Ticket benennen darin die Pflichtbelege. Als Schreibziele gelten
+nur konkrete `paths` innerhalb des freigegebenen Repo-Profils. Der manuelle
+Start über `spawn --repo` ist für diese Rolle gesperrt.
+
 ## Aufträge und Veröffentlichung
 
 Die Ausführung richtet sich nach dem echten GitHub Issue Type. Für ein

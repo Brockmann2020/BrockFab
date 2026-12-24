@@ -6,3 +6,4 @@
 !factory/providers/
 !factory/providers/fake.py
 !docker/references.mjs
+!docker/relay.mjs

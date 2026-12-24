@@ -55,13 +55,13 @@ eines echten providerübergreifenden Wechsels.
 |---|---|
 | Architecture | Vorhandener Codex-Adapter, Markdown und ADR. Neue Projektstrecke nur offline geprüft. |
 | Investigative | Shell-freier Leseweg mit Abschlusskommentar implementiert. Bericht optional. Offline geprüft, reale Rollenprofile müssen separat freigegeben werden. |
-| Coding und Experimente | Nur lokale Simulation. Keine Freigabe zur Ausführung fremden Codes oder produktiven Veröffentlichung dieser Artefakte. |
+| Coding | Lokaler sbx-Adapter hinter Freigabeprüfung. [Teststand und offene Nachweise](CODING-SANDBOX.md). |
+| Experimente | Weiterhin nur lokale Simulation. |
 | Review | Deaktiviert. Menschlicher Merge. |
 | Provider | OpenAI über Codex im Standardtempo. Sol High ist Low. Astra-Zuordnungen sind konfigurierbar, keine neue Verfügbarkeits- oder Kostenfreigabe. Anthropic und Google sind deaktiviert. |
 
-Der vorhandene Container nutzt ein Provider-Volume und Bridge-Netzwerk.
-Vor Coding oder Experimenten müssen Shell, Provider-Anmeldung, Host,
-weitere Läufe und Netzwerk getrennt werden. Keine Weitergabe von GH-Token
+Der bisherige Dokumenten-Worker nutzt ein Provider-Volume und Bridge-Netzwerk.
+Coding trennt Provider und Shell. Die lokalen VM-Tests mit simuliertem Provider und GitHub sind bestanden. Die Betriebsfreigabe steht aus. Keine Weitergabe von GH-Token
 oder Docker-Socket. Die Inhaltsfilter sind konservative Musterprüfungen,
 keine Garantie gegen beliebige Geheimnisse. Der Host hat breite Rechte.
 Die Prüfung lokaler Branchregeln ersetzt keine vollständige GitHub-Ruleset-
