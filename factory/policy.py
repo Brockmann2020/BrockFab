@@ -25,15 +25,22 @@ REPORT_FIELDS = {
     "investigative": ("question_and_scope", "method_and_environment", "observations",
                       "interpretation", "limitations", "conclusions", "reproduction", "references"),
 }
+# Always present in the output. An empty value means there is nothing to report.
+OPTIONAL_FIELDS = {"failed_checks", "skipped_checks", "known_limitations", "open_questions"}
 
 
 def report_text(role, value):
     fields = REPORT_FIELDS[role]
     if not isinstance(value, dict) or set(value) != set(fields) or any(
-            not isinstance(value[k], str) or not value[k].strip() for k in fields):
+            not isinstance(value[k], str) for k in fields):
         raise ValueError("Abschlussbericht unvollständig")
-    return "\n\n".join(f"## {key.replace('_', ' ').capitalize()}\n{value[key].strip()}"
-                        for key in fields)
+    empty = [k for k in fields if not value[k].strip() and k not in OPTIONAL_FIELDS]
+    if empty:
+        raise ValueError("Abschlussbericht unvollständig: " + ", ".join(empty))
+    text = "\n\n".join(f"## {key.replace('_', ' ').capitalize()}\n{value[key].strip() or 'None reported.'}"
+                       for key in fields)
+    # Placeholders such as <file> stay readable without becoming HTML.
+    return text.replace("<", "&lt;")
 
 
 def digest(value):

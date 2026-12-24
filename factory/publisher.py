@@ -141,17 +141,21 @@ def verify_pr(run, pr, plan):
             raise ValueError("Issue-Verknüpfung nicht bestätigt")
 
 
-def comment(run, plan, links, check, verify_only=False):
-    endpoint = f"repos/{plan['repo']}/issues/{plan['issue']}/comments"
-    body = (plan["comment"] + "\n\n" + "\n".join(links)).strip()
+def marked(endpoint, marker):
     found = []
     page = 1
     while True:
         rows = prepare.get(f"{endpoint}?per_page=100&page={page}")
-        found.extend(row for row in rows if plan["marker"] in (row["body"] or ""))
+        found.extend(row for row in rows if marker in (row["body"] or ""))
         if len(rows) < 100:
-            break
+            return found
         page += 1
+
+
+def comment(run, plan, links, check, verify_only=False):
+    endpoint = f"repos/{plan['repo']}/issues/{plan['issue']}/comments"
+    body = (plan["comment"] + "\n\n" + "\n".join(links)).strip()
+    found = marked(endpoint, plan["marker"])
     if not found and not verify_only and not run.get("comment_id"):
         if run.get("comment_pending"):
             raise ValueError("Unbestätigter Kommentar, manuell abgleichen")
@@ -180,6 +184,31 @@ def authorize(run, plan):
             or issue["title"] != ticket["title"] or (issue["body"] or "") != ticket["body"]
             or (issue.get("type") or {}).get("name") != ticket["issue_type"]):
         raise ValueError("Issue geändert")
+
+
+def report_blocked(row, rid, error, login, pending, reserve):
+    """Post the host error of one blocked job. The marker proves an interrupted write."""
+    endpoint = f"repos/{row['repo']}/issues/{row['issue']}/comments"
+    marker = f"<!-- factory-blocked:{rid} -->"
+    try:
+        reason = safe_text(error.strip()[:2000])
+    except ValueError:
+        reason = "The error text is not safe to publish. See the local jobs overview."
+    body = (f"{marker}\nBlocked\n\nRun {rid} ended without a published result.\n\n"
+            f"Reason: {reason or 'unknown'}\n\n"
+            "Resolve the cause, then move the issue back to Todo. "
+            "A changed title or description needs a new scope approval first.")
+    found = marked(endpoint, marker)
+    if not found:
+        if pending:
+            raise ValueError("Unbestätigter Kommentar, manuell abgleichen")
+        if prepare.get("user")["login"].lower() != login.lower():
+            raise ValueError("GitHub-Login weicht ab")
+        reserve()
+        post(endpoint, {"body": body})
+        found = marked(endpoint, marker)
+    if len(found) != 1 or found[0]["user"]["login"].lower() != login.lower():
+        raise ValueError("Fehlerkommentar fehlt oder weicht ab")
 
 
 def ask(run):

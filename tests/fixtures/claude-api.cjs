@@ -8,6 +8,8 @@ let turns = 0;
 
 function answer({properties}, prompt) {
   const fields = Object.fromEntries(properties.summary.required.map(k => [k, k]));
+  // Optional report fields may stay empty.
+  if ("open_questions" in fields) fields.open_questions = "";
   const result = {status: "ok", question: "", summary: fields};
   if (mode === "question") Object.assign(result, {status: "needs_input", question: "Missing tool?"});
   if (properties.script) {

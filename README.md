@@ -311,7 +311,9 @@ verantwortet Done. Kein Statusspiegel. Review bleibt deaktiviert.
 ## Reviewed worker results and cancellation
 
 New Codex runs use a versioned per-role summary object. The host renders its fields
-as Markdown. Evidence references in summaries use supplied paths and sections.
+as Markdown. `failed_checks`, `skipped_checks`, `known_limitations` and
+`open_questions` may be empty and are then published as "None reported." All
+other fields are mandatory. Evidence references in summaries use supplied paths and sections.
 Only the host adds GitHub links. Rebuild the worker image after changing the adapter.
 
 For a scheduled needs_input result the host checks the original issue, scope,
@@ -319,6 +321,11 @@ question and ownership, posts one marked question, then sets Blocked. Review
 the question, update the issue and any matching local scope hash, then return
 the issue to Todo. Unconfirmed writes or rejected content require inspection
 in `jobs` before recovery. Never retry a comment blindly.
+
+Every other blocked job gets one marked comment with the host error. The host
+writes it without a model. `jobs` shows the comment state and any write error.
+Text that is unsafe to publish is replaced by a pointer to the local overview.
+A job that is `held` keeps its project status and gets no comment.
 
 To revoke a held, unpublished result, move its issue to Backlog and run
 `python3 -m factory recover RUN_ID --discard` with the scheduler stopped.
