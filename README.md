@@ -1,4 +1,4 @@
-# Private AI Factory
+# Private Agent Harness
 
 Python 3.12, Git und ein lokaler Docker-Daemon genügen für M0. Alle Befehle im
 Repo ausführen. Die CLI schreibt JSON, für `logs` und `diff` optional mit `--json`.
