@@ -3,7 +3,7 @@ import json
 import uuid
 import re
 
-from . import policy, runs, branches as refs
+from . import coding_scope, policy, runs, branches as refs
 from .providers import cli
 
 
@@ -52,7 +52,9 @@ def plan(args):
         missing.append("Repo-Freigabe")
     if not args.snapshot:
         missing.append("Geprüfter Snapshot-Hash")
-    if args.role not in ("architecture", "investigative") or args.provider != "codex":
+    if args.role == "coding":
+        missing.append("Coding erfordert eine verifizierte sbx-Umgebung und einen Todo-Claim")
+    elif args.role not in ("architecture", "investigative") or args.provider != "codex":
         missing.append("Nur Dokumente und Recherche mit Codex")
     rid = args.run_id or uuid.uuid4().hex
     preview = {}
@@ -118,7 +120,10 @@ def proposal(run):
     folder = runs.directory(run["id"])
     ticket = json.loads((folder / "source/input.json").read_text())
     if run["mode"] == "github" or "branches" in ticket:
-        refs.verify(run, settings())
+        config = settings()
+        refs.verify(run, config)
+        if run["mode"] == "github" and run["role"] == "coding":
+            coding_scope.verify_binding(run, ticket, config)
     else:
         raise ValueError("Altauftrag ohne Branch-Zuordnung bleibt lesbar")
     if policy.digest(ticket) != run["input_hash"]:
@@ -127,6 +132,9 @@ def proposal(run):
     after = policy.snapshot(folder / "output/tree")
     result = json.loads((folder / "output/result.json").read_text())
     outcome = policy.validate(ticket, before, after, result)
+    if run["mode"] == "github" and run["role"] == "coding":
+        if result["evidence"] != run.get("evidence"):
+            raise ValueError("Coding-Testnachweise verändert")
     if outcome.get("changed") != run["changed"]:
         raise ValueError("Änderungsliste verändert")
     if policy.digest([after, result]) != run["output_hash"]:

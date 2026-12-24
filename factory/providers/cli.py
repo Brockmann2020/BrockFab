@@ -24,6 +24,8 @@ EDIT_SCHEMA = {
                        "properties": {key: {"type": "string"} for key in ("path", "old", "new")}
                    }}}
 }
+
+
 def worker_schema(role, edits):
     from ..policy import REPORT_FIELDS
     base = EDIT_SCHEMA if edits else SCHEMA
@@ -31,6 +33,19 @@ def worker_schema(role, edits):
     report = {"type": "object", "additionalProperties": False, "required": list(fields),
               "properties": {key: {"type": "string"} for key in fields}}
     return {**base, "properties": {**base["properties"], "summary": report}}
+
+
+def coding_schema():
+    """Only the script is sent to the execution VM by the trusted host."""
+    report = worker_schema("coding", True)["properties"]["summary"]
+    return {
+        "type": "object", "additionalProperties": False,
+        "required": ["status", "question", "summary", "script"],
+        "properties": {
+            "status": {"type": "string", "enum": ["command", "ok", "needs_input"]},
+            "question": {"type": "string"}, "summary": report, "script": {"type": "string"}
+        }
+    }
 
 
 ERRORS = {

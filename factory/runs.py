@@ -4,7 +4,7 @@ import os
 import re
 import shutil
 import tarfile
-import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -60,7 +60,7 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
         raise ValueError("Timeout muss zwischen 1 und 1200 Sekunden liegen")
     if snapshot:
         ticket, tree = snapshot
-        if not profile or ticket["role"] not in ("architecture", "investigative") or case != "github":
+        if not profile or ticket["role"] not in policy.ROLES or case != "github":
             raise ValueError("Ungültiger Snapshot-Auftrag")
     else:
         ticket, tree = policy.fixture(case), policy.FIXTURES / "tree"
@@ -80,10 +80,16 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
         raise ValueError("Ausstehende Veröffentlichung zuerst klären")
     if snapshot and not ticket.get("admission") and github.settings()["scheduler"].get("enabled"):
         raise ValueError("Bei aktivem Scheduler nur Todo-Aufträge")
+    isolated = bool(snapshot and ticket["role"] == "coding")
+    if isolated:
+        config = github.settings()
+        if (not run_id or not ticket.get("admission") or ticket.get("backend") != "sbx"
+                or ticket["admission"]["status"] != "Todo" or profile["provider"] != "codex"):
+            raise ValueError("Coding requires a scheduled sbx assignment")
+        ticket.update(sbx=config["sbx"], owner_key=uuid.uuid4().hex)
     if profile:
         if not snapshot and (case != "architecture-ok" or ticket["paths"] != [policy.ADR]):
             raise ValueError("Codex ist nur für architecture-ok zugelassen")
-        cli.verify(profile)
         ticket["profile"] = profile
     run_id = run_id or uuid.uuid4().hex
     folder = directory(run_id)
@@ -94,7 +100,7 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
         raise ValueError("Arbeitskopie weicht von geprüfter Basis ab")
     if profile:
         ticket["report_version"] = policy.REPORT_VERSION
-        schema = cli.worker_schema(ticket["role"], bool(snapshot))
+        schema = cli.coding_schema() if isolated else cli.worker_schema(ticket["role"], bool(snapshot))
         (source / "schema.json").write_text(json.dumps(schema))
     from . import branches, github, lifecycle
     ticket.update(id=run_id, captured=now())
@@ -111,20 +117,35 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
                branches=ticket["branches"], effective_profile=None, profile_reason=reason, scope=ticket["paths"],
                timeout=timeout, created=now(), input_hash=policy.digest(ticket),
                container=None, exit_code=None, checks=[], links=[], artifacts=str(folder))
+    if isolated:
+        run.update(backend="sbx", sandbox_id="bf-"+run_id, sbx=ticket["sbx"],
+                   owner_key=ticket["owner_key"], deadline=time.time()+timeout)
+    else:
+        run["backend"] = "docker"
+    job = runtime.backend(run)
+    job.ready()
     save(run, state="queued")
     if snapshot:
         lifecycle.claim(run)
     try:
-        cid = runtime.create(run_id, timeout, codex=bool(profile), mode=run["mode"])
-        save(run, container=cid)
-        if ticket.get("admission"):
-            from . import scheduler
-            scheduler.confirm(run,ticket)
-        runtime.start(cid, source)
+        cid = job.create()
+        if isolated:
+            save(run, state="running", started=now(), stage="launch")
+        else:
+            save(run, container=cid)
+            if ticket.get("admission"):
+                from . import scheduler
+                scheduler.confirm(run,ticket)
+        job.start(source)
+        if isolated:
+            return run
         save(run, state="running", started=now())
         if snapshot:
             lifecycle.sync(run)
     except (RuntimeError, OSError, ValueError) as exc:
+        if isolated:
+            save(run, state="failed", error="Coding launch failed before supervisor start")
+            raise
         save(run, error=str(exc))
         if not run["container"] and "Zeitlimit" not in str(exc):
             save(run, state="failed")
@@ -142,12 +163,7 @@ def validate(run):
     if policy.digest(ticket) != run["input_hash"]:
         raise ValueError("Ticket nachträglich verändert")
     output = folder / "output"
-    if not output.exists():
-        with tempfile.TemporaryDirectory(dir=folder) as temp:
-            stage = Path(temp) / "output"
-            stage.mkdir()
-            runtime.collect(run["container"], stage)
-            stage.rename(output)
+    runtime.backend(run).collect(output)
     result = json.loads((output / "result.json").read_text())
     before = policy.snapshot(source / "tree")
     after = policy.snapshot(output / "tree")
@@ -156,6 +172,8 @@ def validate(run):
         outcome["state"] = "ready_for_publish"
     if run["mode"] == "github" and outcome["state"] == "succeeded" and not outcome["changed"]:
         outcome.update(state="needs_input", question="No changes required. Please review this outcome.\n\n" + outcome["summary"])
+    if run.get("backend") == "sbx":
+        outcome["evidence"] = result["evidence"]
     outcome["effective_profile"] = result.get("effective", {"provider": "fake"})
     write(folder / "changes.diff", policy.diff(before, after))
     return dict(**outcome, checks=["input", "base", "paths", "modes", "result"],
@@ -166,7 +184,7 @@ def cleanup(run):
     if not run["container"] or run.get("removed"):
         return
     try:
-        runtime.remove(run["container"])
+        runtime.backend(run).cleanup()
     except FileNotFoundError:
         pass
     except RuntimeError as exc:
@@ -178,13 +196,17 @@ def cleanup(run):
 
 def refresh(run_id, stop=False):
     run = load(run_id)
+    job = runtime.backend(run)
+    if run.get("backend") == "sbx":
+        from . import coding
+        return coding.refresh(run, job, stop)
     if run["state"] not in ACTIVE:
         cleanup(run)
         return run
-    cid = run["container"] or "factory-" + run_id
+    cid = job.cid
     folder = directory(run_id)
     try:
-        state = runtime.inspect(cid, run_id, run["mode"])
+        state = job.inspect()
         if not run["container"]:
             save(run, container=cid)
         if state["Running"]:
@@ -193,8 +215,8 @@ def refresh(run_id, stop=False):
                     save(run, state="running")
                 return run
             save(run, state="stopping")
-            runtime.stop(cid)
-            state = runtime.inspect(cid, run_id, run["mode"])
+            job.cancel()
+            state = job.inspect()
             if state["Running"]:
                 return run
         write(folder / "logs.txt", runtime.logs(cid))
@@ -232,7 +254,7 @@ def all_runs():
 
 
 def artifact(run, name):
-    if name == "logs" and run["state"] == "running":
+    if name == "logs" and run["state"] == "running" and run.get("backend") != "sbx":
         return runtime.logs(run["container"])
     if name == "diff" and run["state"] not in ("ready_for_publish", "succeeded"):
         raise ValueError("Kein validierter Diff verfügbar")

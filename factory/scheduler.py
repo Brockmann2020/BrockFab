@@ -23,12 +23,13 @@ def provider_choice(requested, approved, paused):
     return next((p for p in supported if p not in paused), supported[0])
 
 
-def route(row, config, paused=()):
+def route(row, config, paused=(), *, check_runtime=True):
     if row["kind"] not in branches.TYPES or row["types"].get(row["kind"]) != row["type_id"]:
         raise ValueError("Issue-Typ fehlt oder ist unbekannt")
     role, category = branches.TYPES[row["kind"]]
-    if role == "coding":
-        raise ValueError("Coding gesperrt: isolierte Shell fehlt")
+    if role == "coding" and check_runtime:
+        from . import coding
+        coding.require(config, row["repo"])
     opts = config["scheduler"]
     values = row["settings"]
     effort = values["Effort"] or "Low"
@@ -109,7 +110,7 @@ def confirm(run, ticket):
             or ticket["profile"] != a["profile"] or ticket["paths"] != sorted(set(scope["paths"]))
             or ticket["evidence"] != sorted(set(scope["sources"])) or ticket["base"] != scope["base"]
             or policy.digest([ticket["title"],ticket["body"] or ""]) != a["request"]
-            or route(a,config)["profile"] != a["profile"]):
+            or route(a,config,check_runtime=not run.get("removed"))["profile"] != a["profile"]):
         raise ValueError("Scope, Profil oder Auftrag verändert")
     current = board.observe(run)
     if (current["state"] != "OPEN" or (current["status"] != "In Progress" and not
@@ -144,7 +145,8 @@ def launch(db, row, config):
                 or row["issue_id"] != ticket["issue_id"] or row["repo_id"] != ticket["repo_id"]
                 or ticket["category"] != row["category"]):
             raise ValueError("Ticket nach Auswahl verändert")
-        cli.verify(row["profile"])
+        if row["role"] != "coding":
+            cli.verify(row["profile"])
         final = board.preflight(config)
         if not final["ready"] or not any(all(row[k] == v for k,v in x.items())
                                          for x in final["items"] if x["issue_id"] == row["issue_id"]):
@@ -312,6 +314,12 @@ def command(args):
     opts = github.settings()
     if args.command in ("preflight","queue"):
         check = board.preflight(opts)
+        if opts.get("sbx",{}).get("enabled") is True:
+            from . import coding
+            check["coding"] = coding.readiness(opts)
+            if not check["coding"]["ready"]:
+                check["ready"] = False
+                check["errors"].extend(check["coding"]["errors"])
         if args.command == "queue":
             first = {}
             path = runs.root().parent/"queue.sqlite"

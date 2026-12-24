@@ -157,6 +157,9 @@ def validate(ticket, before, after, result):
             raise ValueError("Ergebnis muss Markdown sein")
         if path in after and after[path][0] != before.get(path, [0o644])[0]:
             raise ValueError(f"Moduswechsel: {path}")
+    if role == "coding" and ticket["case"] == "github":
+        from . import coding_scope
+        coding_scope.validate(ticket, before, after, changed, result)
     if not isinstance(result, dict):
         raise ValueError("Ungültiges Ergebnis")
     if ticket.get("profile") and result.get("effective") != ticket["profile"]:
@@ -181,9 +184,9 @@ def validate(ticket, before, after, result):
                    ("Summary", "Changes", "Verification", "Known limitations", "Open questions")):
             raise ValueError("Abschlussbericht unvollständig")
     if ticket["case"] == "github" and changed:
-        if any(not after.get(name, [0, ""])[1].strip()
+        if any(not after.get(name, [0, ""])[1].strip() and not (role=="coding" and name not in after)
                                              for name in changed):
-            raise ValueError("Unzulässige oder leere Dokumentänderung")
+            raise ValueError("Unzulässige oder leere Dateiänderung")
     if ticket["case"] == "architecture-ok":
         text = after.get(ADR, [None, ""])[1]
         if not all(token in text for token in ("Status: Draft", "constraints.md", "spike.md")):

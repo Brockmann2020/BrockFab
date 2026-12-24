@@ -1,10 +1,10 @@
-"""Host publication and recovery for approved documents and findings."""
+"""Host publication and recovery for approved files and findings."""
 import json
 import re
 import subprocess
 from urllib.parse import quote, urlencode
 
-from . import github, lifecycle, policy, prepare, runs
+from . import coding_scope, github, lifecycle, policy, prepare, runs
 
 
 def post(endpoint, payload):
@@ -32,7 +32,7 @@ def preview(run):
     findings = run.get("result_mode") == "comment" and run["role"] == "investigative"
     if (run["state"] != "ready_for_publish" or run["mode"] != "github"
             or (not findings and not run["changed"])
-            or run["role"] not in ("architecture", "investigative")
+            or run["role"] not in policy.ROLES
             or run.get("result_mode") in ("experiment", "both")):
         raise ValueError("Kein veröffentlichungsfähiges Ergebnis")
     plan = github.proposal(run)
@@ -52,6 +52,11 @@ def preview(run):
             raise ValueError("Git-Identität unvollständig")
     title = safe_text(f"{ticket['issue_type']} #{ticket['issue']}: {ticket['title']}")
     summary = safe_text(plan["summary"])
+    if run["role"] == "coding":
+        coding_scope.text("Coding report", summary)
+        checks = [f"- {i}: {record['command_sha256'][:12]} (exit {record['exit_code']})"
+                  for i, record in enumerate(run["evidence"], 1)]
+        summary += "\n\n## Host-observed command hashes and exit codes\n" + "\n".join(checks)
     closing = (base == ticket["default_branch"] and bool(branch)
                and ticket.get("admission", {}).get("full") is True)
     relation = "Closes" if closing else "Refs"
@@ -86,7 +91,7 @@ def validate_pr(run, pr):
     ticket = lifecycle.guard(run)
     repo = run["repo"]
     if (pr["head"]["repo"]["full_name"].lower() != repo
-            or pr["head"]["ref"] != run["branches"].get("architecture",run["branches"].get("result"))
+            or pr["head"]["ref"] != run["branches"].get(run["role"], run["branches"].get("result"))
             or pr["head"]["sha"] != run["publication_sha"]
             or pr["base"]["repo"]["full_name"].lower() != repo
             or pr["base"]["ref"] != ticket["base"]
@@ -97,9 +102,12 @@ def validate_pr(run, pr):
 
 
 def automatic(run):
-    return (run.get("mode") == "github" and run.get("role") in ("architecture","investigative")
+    config = github.settings()
+    if run.get("role") == "coding" and config.get("sbx", {}).get("enabled") is not True:
+        return False
+    return (run.get("mode") == "github" and run.get("role") in policy.ROLES
             and (run.get("admission") or {}).get("status") == "Todo"
-            and github.settings().get("publishers", {}).get(run["repo"], {}).get("auto_publish") is True)
+            and config.get("publishers", {}).get(run["repo"], {}).get("auto_publish") is True)
 
 
 def finish(run):
@@ -160,6 +168,8 @@ def comment(run, plan, links, check, verify_only=False):
 
 def authorize(run, plan):
     ticket = lifecycle.guard(run)
+    if run["role"] == "coding":
+        coding_scope.verify_binding(run, ticket, github.settings())
     if prepare.get("user")["login"].lower() != plan["author"]["login"].lower():
         raise ValueError("GitHub-Login weicht ab")
     if run.get("admission"):
@@ -179,6 +189,8 @@ def ask(run):
     author = github.settings()["publishers"][run["repo"]]["login"]
     marker = f"<!-- factory-question:{run['id']} -->"
     question = safe_text(run["question"])
+    if run["role"] == "coding":
+        coding_scope.text("Coding question", question)
     plan = dict(repo=run["repo"], issue=run["issue"], author={"login": author},
                 marker=marker, comment=f"{marker}\nInput required\n\n{question}")
     def check():
@@ -256,6 +268,7 @@ def publish(run, approval):
             if policy.digest([files, result]) != plan["output_hash"]:
                 raise ValueError("Ausgabe seit Freigabe verändert")
             entries = [dict(path=path, mode="100644", type="blob", content=files[path][1])
+                       if path in files else dict(path=path, mode="100644", type="blob", sha=None)
                        for path in plan["changed"]]
             tree = prepare.get(f"{root}/git/commits/{base}")["tree"]["sha"]
             if not run.get("tree_sha"):
