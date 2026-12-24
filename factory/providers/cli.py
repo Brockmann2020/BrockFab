@@ -1,6 +1,7 @@
 """Provider protocols for isolated containers. No credential lookup or host execution."""
 import json
 import re
+import time
 
 from .. import runtime
 
@@ -71,6 +72,8 @@ CLAUDE_ERRORS = {
     18: "Claude hat keine Standardgeschwindigkeit bestätigt",
     19: "Claude-Zugang läuft vor Auftragsende ab. Nach Ablauf mit check-profile erneuern.",
 }
+# Beyond the run timeout: preparation, VM start and the margin checked by the adapter.
+LOGIN_MARGIN = 600
 AUTHENTICATION = {"codex": "chatgpt", "claude": "claude.ai"}
 
 
@@ -104,16 +107,16 @@ def resolve(config, role, override=None, reason=None, provider=None, *, fixture=
                 service_tier="default")
 
 
-def verify(profile):
+def verify(profile, image=None):
     if profile.get("service_tier") != "default":
         raise ValueError("Standardgeschwindigkeit erforderlich")
     provider = profile["provider"]
     if provider not in runtime.WORKERS:
         raise ValueError("Unbekannter Anbieter")
-    image, home = runtime.WORKERS[provider]
+    default, home = runtime.WORKERS[provider]
     details = json.loads(runtime.docker(
         "run", "--rm", "--pull=never", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-        "--mount", home, image, "check"))
+        "--mount", home, image or default, "check"))
     if "error" in details:
         code = {"login": 10, "plan": 11}.get(details["error"], 17)
         raise RuntimeError(explain(provider, code, "Protokollfehler"))
@@ -121,8 +124,17 @@ def verify(profile):
         raise RuntimeError(explain(provider, 10, "Login fehlt"))
     for entry in details["models"]:
         if entry["model"] == profile["model"] and profile["effort"] in entry["efforts"]:
-            return dict(available=True, profile=profile, authentication=AUTHENTICATION[provider], name=entry["name"])
+            report = dict(available=True, profile=profile, authentication=AUTHENTICATION[provider], name=entry["name"])
+            return dict(report, expires=details["expires"]) if "expires" in details else report
     raise ValueError(f"{ERRORS[12]}: {profile['model']} / {profile['effort']}")
+
+
+def renew(profile, image, timeout):
+    """Renew a Claude login where it can be stored. True if it outlasts a read-only Coding run."""
+    expires = verify(profile, image).get("expires")
+    if type(expires) is not int:
+        raise ValueError("Claude-Image meldet kein Login-Ende. Neu bauen und claude_image pinnen.")
+    return expires / 1000 > time.time() + timeout + LOGIN_MARGIN
 
 
 def probe(provider):

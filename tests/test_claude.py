@@ -1,7 +1,9 @@
 """Claude Code as second provider. Container tests run the real CLI without network."""
+import asyncio
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -9,9 +11,9 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
-from factory import controller, policy, relay, runtime, scheduler
+from factory import controller, policy, relay, runtime, scheduler, workspace
 from factory.__main__ import execute, parser
 from factory.providers import cli
 
@@ -62,6 +64,47 @@ class HostTests(unittest.TestCase):
         choice = scheduler.route(issue(), self.approved(), ["OpenAI"])
         self.assertEqual((choice["provider"], choice["paused"]), ("OpenAI", True))
         self.assertEqual(choice["profile"]["provider"], "codex")
+
+    def test_incomplete_settings_stay_local(self):
+        config = self.approved()
+        for broken in (dict(enabled=True), dict(enabled=True, effort={"Low": "sonnet-medium"}),
+                       dict(enabled=True, default="Medium", effort={"Low": "sonnet-medium"})):
+            config["scheduler"]["anthropic"] = broken
+            self.assertEqual(scheduler.route(issue(), config)["provider"], "OpenAI")
+            with self.assertRaisesRegex(ValueError, "Effort-Zuordnung fehlt für Anthropic"):
+                scheduler.route(issue("Anthropic"), config)
+
+    def test_login_lifetime_before_claim(self):
+        config = dict(self.approved(), repositories=["owner/project"])
+        config["scheduler"]["enabled"] = True
+        config["roles"]["coding"]["authorized"] = ["opus-high"]
+        config["sbx"]["claude_image"] = "sha256:pinned"
+        row = dict(issue("Anthropic", "Max", "Feature"), issue=1, issue_id="1", state="OPEN",
+                   status="Todo", dependencies=0, created="1", request="hash")
+        config["scheduler"]["scopes"] = {"1": dict(request="hash", repo=row["repo"], paths=["a.py"])}
+        entry = dict(model=PROFILE["model"], name="Opus", efforts=["high"])
+        needed = config["scheduler"]["timeout"] + cli.LOGIN_MARGIN
+        # Remaining seconds, reported error, expected launch.
+        cases = ((needed + 60, None, True), (needed - 60, None, False),
+                 (None, "Login-Ende", True), ("login", "login-claude", True))
+        for remaining, error, launched in cases:
+            details = dict(authentication="claude.ai", models=[entry])
+            if remaining == "login":
+                details = dict(error="login")
+            elif remaining:
+                details["expires"] = int((time.time() + remaining) * 1000)
+            with self.subTest(remaining=remaining), tempfile.TemporaryDirectory() as state, \
+                    patch.dict(os.environ, XDG_STATE_HOME=state), patch("factory.coding.require"), \
+                    patch("factory.board.preflight", return_value=dict(ready=True, items=[dict(row)])), \
+                    patch("factory.runtime.docker", return_value=json.dumps(details)) as docker, \
+                    patch("factory.scheduler.launch") as launch:
+                db = scheduler.registry()
+                self.addCleanup(db.close)
+                self.assertEqual(scheduler.tick(config, db), [])
+                self.assertEqual(launch.called, launched)
+                self.assertEqual(docker.call_args.args[-2:], ("sha256:pinned", "check"))
+                if launched:
+                    self.assertRegex(str(launch.call_args.args[1].get("error")), error or "^None$")
 
     def test_coding_requires_matching_client(self):
         config = self.approved()
@@ -138,6 +181,29 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "denied"):
             await relay.connect("api.anthropic.com:443")
 
+    async def test_budget(self):
+        # Every request resends all earlier command outputs.
+        history = sum(range(workspace.MAX_TURNS + 1)) * 65536
+        self.assertGreater(relay.BUDGETS["claude"], history * 1.5)
+
+        async def connect(target, provider):
+            return asyncio.StreamReader(), Mock(drain=AsyncMock())
+
+        frames = [[0, "listening"], [1, "open", "host"]] + [[1, "data", "YWFhYQ=="]] * 3
+        for provider, limit in (("codex", 8), ("claude", 12)):
+            reader = asyncio.StreamReader()
+            reader.feed_data("".join(json.dumps(f, separators=(",", ":")) + "\n" for f in frames).encode())
+            reader.feed_data(b'[1,"close"]\n')
+            reader.feed_eof()
+            serve = relay.serve(reader, Mock(drain=AsyncMock()), Mock(), provider)
+            with patch.object(relay, "connect", connect), \
+                    patch.dict(relay.BUDGETS, {"codex": 1, "claude": 1, provider: limit}):
+                if provider == "claude":
+                    await serve
+                else:
+                    with self.assertRaisesRegex(ValueError, "Tunnel limit"):
+                        await serve
+
 
 @unittest.skipUnless(os.getenv("FACTORY_DOCKER_TESTS") == os.getenv("FACTORY_CLAUDE_TESTS") == "1",
                      "set FACTORY_DOCKER_TESTS=1 FACTORY_CLAUDE_TESTS=1")
@@ -150,6 +216,9 @@ PATH=/input/bin:$PATH exec node /input/claude.mjs "$@" """
     WRAPPER = """#!/bin/sh
 test -z "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN$GH_TOKEN$NO_PROXY" || exit 99
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8099 NO_PROXY=127.0.0.1 CLAUDE_CODE_MAX_RETRIES=0
+if test -f /input/tls.crt; then
+  export HTTPS_PROXY=http://127.0.0.1:8099 SSL_CERT_FILE=/input/tls.crt NODE_EXTRA_CA_CERTS=/input/tls.crt
+fi
 exec /usr/local/bin/claude "$@"
 """
 
@@ -206,11 +275,32 @@ exec /usr/local/bin/claude "$@"
             valid, *rejected = pool.map(
                 lambda case: json.loads(self.launch(["check"], **case)[2]), cases)
         self.assertEqual(valid["authentication"], "claude.ai")
+        self.assertGreater(valid["expires"], time.time() * 1000)
         listed = {m["model"]: m["efforts"] for m in valid["models"]}
         for name, entry in example()["profiles"].items():
             if entry["provider"] == "claude":
                 self.assertIn(entry["effort"], listed[entry["model"]], name)
         self.assertEqual([r["error"] for r in rejected], ["plan", "plan", "login"])
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl creates the synthetic certificate")
+    def test_renewal_is_stored(self):
+        """The token endpoint answers after six seconds, longer than the CLI outlives its stdin."""
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                            "-subj", "/CN=platform.claude.com", "-addext",
+                            "subjectAltName=DNS:platform.claude.com", "-keyout", folder + "/tls.key",
+                            "-out", folder + "/tls.crt"], check=True, capture_output=True)
+            files = {name: (Path(folder) / name).read_text() for name in ("tls.key", "tls.crt")}
+        with ThreadPoolExecutor(3) as pool:
+            results = list(pool.map(lambda left: self.launch(["check"], files=files, lifetime=left),
+                                    (-60, 120, 240)))
+        for cid, code, output in results:
+            self.assertGreater(json.loads(output)["expires"], (time.time() + 3600) * 1000)
+            archive = subprocess.run(["docker", "cp", cid + ":/home/node/.claude/.credentials.json", "-"],
+                                     capture_output=True, check=True).stdout
+            with tarfile.open(fileobj=io.BytesIO(archive)) as stored:
+                login = json.load(stored.extractfile(".credentials.json"))["claudeAiOauth"]
+            self.assertEqual((code, login["refreshToken"]), (0, "synthetic-rotated"))
 
     def test_document(self):
         ticket, cid, code, output = self.document()

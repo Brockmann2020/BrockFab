@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
+const https = require("node:https");
 const mode = fs.readFileSync("/input/mode", "utf8");
 let turns = 0;
 
@@ -24,7 +25,7 @@ function answer({properties}, prompt) {
   return result;
 }
 
-http.createServer((request, response) => {
+const api = http.createServer((request, response) => {
   let body = "";
   request.on("data", data => body += data);
   request.on("end", () => {
@@ -68,3 +69,22 @@ http.createServer((request, response) => {
     response.end();
   });
 }).listen(8099, "127.0.0.1");
+
+// Slow token endpoint behind a synthetic certificate. It rotates the refresh token.
+if (fs.existsSync("/input/tls.key")) {
+  const token = https.createServer({key: fs.readFileSync("/input/tls.key"),
+    cert: fs.readFileSync("/input/tls.crt")}, (request, response) => {
+    if (request.url !== "/v1/oauth/token") return response.writeHead(404).end();
+    setTimeout(() => {
+      response.writeHead(200, {"content-type": "application/json"});
+      response.end(JSON.stringify({access_token: "synthetic-renewed", refresh_token: "synthetic-rotated",
+        token_type: "Bearer", expires_in: 28800, scope: "user:inference user:profile"}));
+    }, 6000);
+  });
+  api.on("connect", (request, socket) => {
+    socket.on("error", () => {});
+    if (request.url !== "platform.claude.com:443") return socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    token.emit("connection", socket);
+  });
+}

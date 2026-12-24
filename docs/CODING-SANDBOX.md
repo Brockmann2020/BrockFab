@@ -32,8 +32,12 @@ fixture or a working Architecture login alone does not establish this.
    `api.anthropic.com:443`. The client requires a Claude Pro, Max or Ultra
    login and rejects paid overage. A renewed login could not be stored in the
    read-only volume, so the token endpoint stays unreachable and a login that
-   expires before the deadline fails admission to the provider (exit 19). Once
-   it has expired, run `check-profile` for a document role to renew it.
+   expires before the deadline fails admission to the provider (exit 19). The
+   scheduler therefore checks the login with the pinned image and the writable
+   volume before it claims a Claude Coding ticket. This also renews an expired
+   login. A login that is too short for the run but not yet renewable leaves
+   the ticket in Todo until a later tick. The CLI renews within the last five
+   minutes, so with a 20 minute timeout this can take up to 25 minutes.
 4. The client returns a typed command or final summary. The host determines the
    VM, executable wrapper and working directory. Only the script and sanitized
    files enter the VM. Each command runs as UID 10001 in a fresh Bubblewrap

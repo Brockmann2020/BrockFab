@@ -29,7 +29,8 @@ def ladders(opts):
     approved = {"OpenAI": ("Low", opts["effort"])}
     extra = opts.get("anthropic", {})
     if extra.get("enabled") is True:
-        approved["Anthropic"] = (extra["default"], extra["effort"])
+        # Incomplete settings must only stop tickets that select this provider.
+        approved["Anthropic"] = (extra.get("default"), extra.get("effort") or {})
     return approved
 
 
@@ -44,6 +45,8 @@ def route(row, config, paused=(), *, check_runtime=True):
     provider = provider_choice(values["Provider"] or "OpenAI", set(approved), paused)
     default, profiles = approved[provider]
     effort = values["Effort"] or default
+    if effort not in profiles:
+        raise ValueError(f"Effort-Zuordnung fehlt für {provider}: {effort or 'default'}")
     profile = cli.resolve(config, role, profiles[effort], "Issue Effort "+effort, CLIENTS[provider])
     if role == "coding" and check_runtime:
         from . import coding
@@ -131,6 +134,17 @@ def confirm(run, ticket):
         raise ValueError("Externe Statusänderung")
     if opts["schema"].get(a["repo"]) != a["schema"]:
         raise ValueError("Schemafreigabe geändert")
+
+
+def login_ready(row, config):
+    """The Coding client cannot store a renewed Claude login. Renew it before the claim."""
+    if row.get("error") or row["role"] != "coding" or row["profile"]["provider"] != "claude":
+        return True
+    try:
+        return cli.renew(row["profile"], config["sbx"]["claude_image"], config["scheduler"]["timeout"])
+    except ERRORS as exc:
+        row["error"] = str(exc)
+        return True
 
 
 def launch(db, row, config):
@@ -289,6 +303,9 @@ def tick(config, db):
             reserved.update(writes)
         except ValueError as exc:
             row.setdefault("error",str(exc))
+        if not login_ready(row,config):
+            # Too short for this run, too long for the CLI to renew. Todo is retried next tick.
+            continue
         launch(db,row,config)
         active.add(row["issue_id"])
         busy += 1

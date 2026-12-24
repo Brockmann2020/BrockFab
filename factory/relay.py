@@ -11,6 +11,8 @@ from contextlib import contextmanager
 # Claude gets no token endpoint: a renewed login could not be stored read-only.
 HOSTS = {"codex": ("chatgpt.com:443", "auth.openai.com:443"),
          "claude": ("api.anthropic.com:443",)}
+# Claude resends the whole history with each request. 64 commands of 64 KiB add up to 130 MiB.
+BUDGETS = {"codex": 64 * 1024**2, "claude": 256 * 1024**2}
 
 
 async def connect(target, provider="codex"):
@@ -27,7 +29,7 @@ async def connect(target, provider="codex"):
 async def serve(reader, writer, ready, provider="codex"):
     peers = {}
     tasks = set()
-    budget = 64 * 1024**2
+    budget = BUDGETS[provider]
 
     async def send(*message):
         writer.write(json.dumps(message).encode() + b"\n")

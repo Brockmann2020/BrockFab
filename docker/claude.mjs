@@ -14,6 +14,8 @@ const timer = setTimeout(() => process.exit(124), timeout * 1000);
 
 const CREDENTIALS = "/home/node/.claude/.credentials.json";
 const MARGIN = 120000;
+// The CLI renews a login on start once less than five minutes remain. Allow for start delay.
+const RENEWAL = 330000;
 // The CLI implements --json-schema as this single synthetic tool.
 const OUTPUT_TOOL = "StructuredOutput";
 let client;
@@ -55,20 +57,20 @@ function start({model, effort, instructions, schema} = {}) {
     args.push("--model", model, "--effort", effort, "--system-prompt", instructions,
       "--json-schema", JSON.stringify(schema));
   }
+  const expires = expiry();
   const server = spawn("claude", args, {env: environment(), cwd: coding ? "/tmp" : "/job",
     stdio: ["pipe", "pipe", "ignore"]});
   server.stdin.on("error", () => {});
-  client = {server, model, effort, lines: frames(server.stdout, 4 * 1024 * 1024), sequence: 0,
+  client = {server, model, effort, expires, lines: frames(server.stdout, 4 * 1024 * 1024), sequence: 0,
     exited: once(server, "exit").catch(() => {})};
 }
 
-// Rotating credentials may be in flight. Let the CLI finish before removing it.
 async function stop() {
   if (!client) return;
   const {server, exited, busy} = client;
   client = null;
   server.stdin.end();
-  // Renewal happens on start. A rejected turn must not keep using the quota.
+  // catalog() has settled any renewal. A rejected turn must not keep using the quota.
   const force = setTimeout(() => server.kill("SIGKILL"), busy ? 1000 : 5000);
   await exited;
   clearTimeout(force);
@@ -125,17 +127,26 @@ async function request(subtype) {
   }
 }
 
+// Ending the CLI while a renewal is in flight would lose the rotated login.
+async function settle() {
+  if (coding || client.expires > Date.now() + RENEWAL) return;
+  for (let i = 0; i < 75 && expiry() === client.expires; i++) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+}
+
 async function catalog() {
-  const expired = expiry() <= Date.now();
-  const {account, models} = await request("initialize");
+  let reply;
+  try {
+    reply = await request("initialize");
+  } finally {
+    await settle();
+  }
+  const {account, models} = reply;
   if (account?.apiProvider !== "firstParty" || account.tokenSource || account.apiKeySource ||
       !account.subscriptionType) throw new Error("login");
   if (!/^Claude (Pro|Max|Ultra)$/.test(account.subscriptionType)) throw new Error("plan");
-  // The CLI renews an expired login on start. Wait until the volume holds the new one.
-  for (let i = 0; expired && expiry() <= Date.now(); i++) {
-    if (i === 50) throw new Error("login");
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
+  if (expiry() <= Date.now()) throw new Error("login");
   // The CLI echoes unknown model names as custom entries. They prove nothing.
   return models.filter(m => m.resolvedModel && m.description !== "Custom model" && m.value !== "default")
     .map(m => ({model: m.resolvedModel, name: m.displayName, efforts: m.supportedEffortLevels ?? []}));
@@ -219,7 +230,8 @@ const errors = {login: 10, plan: 11, profile: 12, tool: 13, turn: 14, quota: 15,
 try {
   if (check) {
     start();
-    console.log(JSON.stringify({authentication: "claude.ai", models: await catalog()}));
+    const models = await catalog();
+    console.log(JSON.stringify({authentication: "claude.ai", models, expires: expiry()}));
   } else if (coding) await codingSession();
   else await run();
 } catch (error) {
