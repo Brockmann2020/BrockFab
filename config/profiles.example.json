@@ -1,0 +1,80 @@
+{
+  "repositories": [],
+  "publishers": {},
+  "default": "sol-high",
+  "roles": {
+    "architecture": {
+      "enabled": true,
+      "authorized": [
+        "sol-high",
+        "sol-low"
+      ],
+      "fixture_profile": "sol-low"
+    },
+    "investigative": {
+      "enabled": true,
+      "authorized": []
+    },
+    "coding": {
+      "enabled": true,
+      "authorized": []
+    },
+    "review": {
+      "enabled": false
+    }
+  },
+  "profiles": {
+    "sol-high": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "high"
+    },
+    "astra-low": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "low"
+    },
+    "astra-medium": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "medium"
+    },
+    "astra-high": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+    },
+    "sol-low": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "low"
+    }
+  },
+  "branches": {
+    "brockmann2020/noesis": {
+      "templates": {
+        "documentation": "docs/{issue}-{run}"
+      }
+    }
+  },
+  "scheduler": {
+    "enabled": false,
+    "native_confirmed": false,
+    "slots": 2,
+    "interval": 30,
+    "timeout": 1200,
+    "cooldown": 900,
+    "effort": {
+      "Low": "sol-high",
+      "Medium": "astra-low",
+      "High": "astra-medium",
+      "Max": "astra-high"
+    },
+    "projects": {
+      "brockmann2020/noesis": 1,
+      "brockmann2020/brockfab": 2
+    },
+    "scopes": {},
+    "schema": {}
+  }
+}

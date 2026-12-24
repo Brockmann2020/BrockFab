@@ -1,0 +1,8 @@
+**
+!docker/
+!docker/worker.py
+!docker/codex.mjs
+!factory/
+!factory/providers/
+!factory/providers/fake.py
+!docker/references.mjs
