@@ -195,8 +195,9 @@ class PilotTests(unittest.TestCase):
         row.update(state="CLOSED",status="Done")
         self.assertEqual(scheduler.tick(self.config,db)[0]["state"],"reconciled")
 
-    def test_scheduled_documentation_recovery(self):
-        from factory import board, scheduler, runs
+    def documentation(self):
+        """Prepare one scheduled Documentation issue. Returns registry, board row and link nodes."""
+        from factory import board, scheduler
         repo = "owner/project"
         self.config["publishers"][repo] = dict(login="pilot", name="Test", email="test@example.org", auto_publish=True)
         request = policy.digest(["ADR","Read this"])
@@ -207,6 +208,7 @@ class PilotTests(unittest.TestCase):
                    type_id="t",types={"Documentation":"t"},dependencies=0,request=request,
                    schema="schema",state="OPEN",status="Todo",settings=dict.fromkeys(board.OPTIONS),
                    created="today")
+        nodes = [{"id":"I42"}]
         db = scheduler.registry()
         self.addCleanup(db.close)
         start = runtime.start
@@ -219,7 +221,12 @@ class PilotTests(unittest.TestCase):
         self.enterContext(patch.object(board,"observe",side_effect=lambda _:row.copy()))
         self.enterContext(patch.object(board,"transition",side_effect=lambda _,status:row.update(status=status)))
         self.enterContext(patch("factory.lifecycle.graphql",return_value={
-            "repository":{"pullRequest":{"closingIssuesReferences":{"nodes":[{"id":"I42"}]}}}}))
+            "repository":{"pullRequest":{"closingIssuesReferences":{"nodes":nodes}}}}))
+        return db, row, nodes
+
+    def test_scheduled_documentation_recovery(self):
+        from factory import scheduler, runs
+        db, row, _ = self.documentation()
         jobs = scheduler.tick(self.config,db)
         self.assertEqual(jobs[0]["state"],"running",jobs)
         rid = jobs[0]["id"]
@@ -240,3 +247,50 @@ class PilotTests(unittest.TestCase):
         row.update(state="CLOSED",status="Done")
         self.assertEqual(scheduler.tick(self.config,db)[0]["state"],"reconciled")
         self.assertEqual(self.calls,["git/trees","git/commits","git/refs","pulls","issues/42/comments"])
+
+    def test_late_issue_link(self):
+        from factory import publisher
+        plan = dict(repo="owner/project",issue_id="I42")
+        def answers(*nodes):
+            return patch("factory.lifecycle.graphql",side_effect=[
+                {"repository":{"pullRequest":{"closingIssuesReferences":{"nodes":n}}}} for n in nodes])
+        right, wrong = [{"id":"I42"}], [{"id":"I7"}]
+        with patch("factory.publisher.time.sleep") as sleep:
+            with answers([],[],right):
+                publisher.verify_link(plan,7,10)
+            self.assertEqual(sleep.call_count,2)
+            for replies in ([wrong],[[],wrong],[[]]*10):
+                with self.subTest(replies=replies), answers(*replies), self.assertRaises(ValueError):
+                    publisher.verify_link(plan,7,10)
+
+    def test_merged_before_final_comment(self):
+        from factory import scheduler, runs
+        db, row, nodes = self.documentation()
+        nodes.clear()
+        self.enterContext(patch("factory.publisher.time.sleep"))
+        rid = scheduler.tick(self.config,db)[0]["id"]
+        self.assertEqual(runtime.docker("wait",runs.load(rid)["container"]),"0")
+        for reason in ("after branch","after PR","Issue-Verknüpfung"):
+            scheduler.mark(db,rid,"running")
+            job = scheduler.tick(self.config,db)[0]
+            self.assertEqual(job["state"],"held",job)
+            self.assertIn(reason,job["error"])
+        calls = list(self.calls)
+        nodes.append({"id":"I42"})
+        recover = lambda: scheduler.command(parser().parse_args(["recover",rid,"--merged"]))[0]["state"]
+        with self.assertRaisesRegex(ValueError,"Abschluss"):
+            recover()
+        row.update(state="CLOSED",status="Done")
+        with self.assertRaisesRegex(ValueError,"gemergter"):
+            recover()
+        self.pulls[0].update(state="closed",merged_at="today")
+        for change in (dict(body="Closes #42"),dict(user={"login":"other"}),
+                       dict(head=dict(self.pulls[0]["head"],sha="f"*40))):
+            with self.subTest(change=change), patch.dict(self.pulls[0],change), self.assertRaises(ValueError):
+                recover()
+        self.assertEqual(runs.load(rid)["state"],"ready_for_publish")
+        self.assertEqual(recover(),"reconciled")
+        run = runs.load(rid)
+        self.assertEqual((run["state"],run["pr"],run["pr_pending"]),("succeeded",7,False))
+        self.assertEqual((self.calls,self.comments),(calls,[]))
+        self.assertEqual(scheduler.tick(self.config,db)[0]["state"],"reconciled")
