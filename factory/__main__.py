@@ -17,6 +17,7 @@ def parser():
     action = recover.add_mutually_exclusive_group()
     action.add_argument("--release", action="store_true")
     action.add_argument("--discard", action="store_true")
+    action.add_argument("--merged", action="store_true")
     doctor = commands.add_parser("doctor")
     doctor.add_argument("--providers", action="store_true")
     doctor.add_argument("--sbx", action="store_true")

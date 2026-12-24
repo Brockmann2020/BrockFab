@@ -2,6 +2,7 @@
 import json
 import re
 import subprocess
+import time
 from urllib.parse import quote, urlencode
 
 from . import coding_scope, github, lifecycle, policy, prepare, runs
@@ -126,19 +127,31 @@ def finish(run):
     return run
 
 
-def verify_pr(run, pr, plan):
+def verify_link(plan, number, attempts=1):
+    """GitHub may report the closing link a few seconds after creating the PR."""
+    owner, name = plan["repo"].split("/")
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(3)
+        data = lifecycle.graphql("""query($o:String!,$r:String!,$n:Int!){
+          repository(owner:$o,name:$r){pullRequest(number:$n){
+          closingIssuesReferences(first:2){nodes{id}}}}}""",dict(o=owner,r=name,n=number))
+        nodes = data["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+        if nodes == [{"id":plan["issue_id"]}]:
+            return
+        if nodes:
+            break
+    raise ValueError("Issue-Verknüpfung nicht bestätigt")
+
+
+def verify_pr(run, pr, plan, attempts=1):
     validate_pr(run, pr)
     if (pr["title"] != plan["title"] or pr["body"].replace("\r\n","\n") != plan["body"]
             or pr["user"]["login"].lower() != plan["author"]["login"].lower()
             or pr["draft"] or pr["state"] != "open" or pr["base"]["sha"] != plan["base_sha"]):
         raise ValueError("PR geändert, geschlossen oder nicht bereit")
     if plan["closing"]:
-        owner, name = plan["repo"].split("/")
-        data = lifecycle.graphql("""query($o:String!,$r:String!,$n:Int!){
-          repository(owner:$o,name:$r){pullRequest(number:$n){
-          closingIssuesReferences(first:2){nodes{id}}}}}""",dict(o=owner,r=name,n=pr["number"]))
-        if data["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"] != [{"id":plan["issue_id"]}]:
-            raise ValueError("Issue-Verknüpfung nicht bestätigt")
+        verify_link(plan, pr["number"], attempts)
 
 
 def marked(endpoint, marker):
@@ -318,7 +331,7 @@ def publish(run, approval):
         runs.save(run, pr_pending=True)
         pr = write(f"{root}/pulls", dict(head=branch, base=plan["base"],
                                        title=plan["title"], body=plan["body"]))
-    verify_pr(run, pr, plan)
+    verify_pr(run, pr, plan, attempts=10)
     links = [f"https://github.com/{repo}/tree/{branch}", pr["html_url"],
              f"https://github.com/{repo}/commit/{sha}"]
     runs.save(run, links=links, pr=pr["number"], pr_pending=False)
@@ -331,6 +344,29 @@ def publish(run, approval):
     runs.save(run, state="succeeded", comment_id=cid, comment_pending=False, decision=None)
     lifecycle.sync(run)
     return {"links": links, "issue_sync": run["issue_sync"]}
+
+
+def adopt_merged(run):
+    """Complete a started publication whose PR a human already merged. GitHub is only read."""
+    plan = run.get("publication_plan")
+    if (not plan or not plan["branch"] or not run.get("publication_sha")
+            or policy.digest(plan) != run.get("publication_hash") or preview(run) != plan):
+        raise ValueError("Keine angefangene Veröffentlichung mit unverändertem Plan")
+    root = "repos/" + run["repo"]
+    query = urlencode({"state": "all", "head": run["repo"].split("/")[0] + ":" + plan["branch"]})
+    pulls = prepare.get(f"{root}/pulls?{query}")
+    if len(pulls) != 1 or not pulls[0].get("merged_at"):
+        raise ValueError("Kein eindeutiger gemergter PR")
+    pr = pulls[0]
+    validate_pr(run, pr)
+    if plan["marker"] not in pr["body"] or pr["user"]["login"].lower() != plan["author"]["login"].lower():
+        raise ValueError("PR gehört nicht zum freigegebenen Auftrag")
+    if plan["closing"]:
+        verify_link(plan, pr["number"])
+    repo = run["repo"]
+    runs.save(run, state="succeeded", pr=pr["number"], pr_pending=False, decision=None, adopted=runs.now(),
+              links=[f"https://github.com/{repo}/tree/{plan['branch']}", pr["html_url"],
+                     f"https://github.com/{repo}/commit/{run['publication_sha']}"])
 
 
 def reconcile(run):

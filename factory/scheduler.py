@@ -370,6 +370,22 @@ def discard(db, job):
         mark(db, rid, "cancelled")
 
 
+def adopt(db, job):
+    """Close a held job after a human merged its PR before the final comment."""
+    rid = job["id"]
+    admission = json.loads(job["admission"])
+    with runs.lock():
+        run = runs.load(rid)
+        if run.get("admission") != admission:
+            raise ValueError("Auftrag weicht von der Freigabe ab")
+        current = board.observe(run)
+        if current["status"] != "Done" or current["state"] != "CLOSED":
+            raise ValueError("GitHub-Abschluss noch nicht bestätigt")
+        if not run.get("adopted"):
+            publisher.adopt_merged(run)
+        mark(db, rid, "reconciled")
+
+
 def status(db):
     return [dict(x) for x in db.execute("""SELECT jobs.id,issue,jobs.state,updated,jobs.error,attempt,
                                            reports.state AS comment,reports.error AS comment_error
@@ -409,6 +425,8 @@ def command(args):
                 run = runs.directory(args.id)/"status.json"
                 if args.discard:
                     discard(db, job)
+                elif args.merged:
+                    adopt(db, job)
                 elif args.release:
                     if run.exists() and runs.load(args.id)["state"] in runs.ACTIVE | {"ready_for_publish","succeeded"}:
                         raise ValueError("Aktiver Lauf oder ausstehende Veröffentlichung")

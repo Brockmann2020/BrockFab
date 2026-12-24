@@ -327,6 +327,12 @@ writes it without a model. `jobs` shows the comment state and any write error.
 Text that is unsafe to publish is replaced by a pointer to the local overview.
 A job that is `held` keeps its project status and gets no comment.
 
+After creating a PR the host waits up to about 30 seconds for GitHub to report the
+issue link. If a job is still `held` and its PR was already merged, run
+`python3 -m factory recover RUN_ID --merged` with the scheduler stopped. The host
+checks the saved plan, the merged PR and the Done issue, then closes the job.
+It only reads GitHub and posts no final comment.
+
 To revoke a held, unpublished result, move its issue to Backlog and run
 `python3 -m factory recover RUN_ID --discard` with the scheduler stopped.
 This preserves evidence and releases the claim. It refuses pending or started
