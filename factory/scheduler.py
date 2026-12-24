@@ -25,11 +25,11 @@ def provider_choice(requested, approved, paused):
 
 
 def ladders(opts):
-    """Effort mappings of the providers approved in trusted configuration."""
-    approved = {"OpenAI": opts["effort"]}
+    """Default effort and mapping of each provider approved in trusted configuration."""
+    approved = {"OpenAI": ("Low", opts["effort"])}
     extra = opts.get("anthropic", {})
     if extra.get("enabled") is True:
-        approved["Anthropic"] = extra["effort"]
+        approved["Anthropic"] = (extra["default"], extra["effort"])
     return approved
 
 
@@ -39,11 +39,12 @@ def route(row, config, paused=(), *, check_runtime=True):
     role, category = branches.TYPES[row["kind"]]
     opts = config["scheduler"]
     values = row["settings"]
-    effort = values["Effort"] or "Low"
-    efforts = ladders(opts)
+    approved = ladders(opts)
     # An empty field stays on OpenAI. Switching the subscription needs an explicit choice.
-    provider = provider_choice(values["Provider"] or "OpenAI", set(efforts), paused)
-    profile = cli.resolve(config, role, efforts[provider][effort], "Issue Effort "+effort, CLIENTS[provider])
+    provider = provider_choice(values["Provider"] or "OpenAI", set(approved), paused)
+    default, profiles = approved[provider]
+    effort = values["Effort"] or default
+    profile = cli.resolve(config, role, profiles[effort], "Issue Effort "+effort, CLIENTS[provider])
     if role == "coding" and check_runtime:
         from . import coding
         coding.require(config, row["repo"], profile["provider"])

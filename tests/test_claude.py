@@ -31,7 +31,7 @@ class HostTests(unittest.TestCase):
     def approved(self):
         config = example()
         config["scheduler"]["anthropic"]["enabled"] = True
-        config["roles"]["architecture"]["authorized"] += ["opus-low", "opus-high"]
+        config["roles"]["architecture"]["authorized"] += ["sonnet-medium", "sonnet-high", "opus-medium", "opus-high"]
         return config
 
     def test_locked_by_default(self):
@@ -46,8 +46,13 @@ class HostTests(unittest.TestCase):
 
     def test_explicit_routing(self):
         config = self.approved()
-        choice = scheduler.route(issue("Anthropic", "High"), config)
-        self.assertEqual((choice["provider"], choice["profile"]), ("Anthropic", PROFILE))
+        for effort, name, level in ((None, "sonnet", "high"), ("Low", "sonnet", "medium"),
+                                    ("Medium", "sonnet", "high"), ("High", "opus", "medium"),
+                                    ("Max", "opus", "high")):
+            choice = scheduler.route(issue("Anthropic", effort), config)
+            self.assertEqual((choice["provider"], choice["effort"]), ("Anthropic", effort or "Medium"))
+            self.assertEqual(choice["profile"], dict(PROFILE, model=f"claude-{name}-5-5", effort=level))
+        self.assertEqual(scheduler.route(issue(), config)["effort"], "Low")
         self.assertTrue(scheduler.route(issue("Anthropic"), config, ["Anthropic"])["paused"])
         self.assertFalse(scheduler.route(issue("Anthropic"), config, ["OpenAI"])["paused"])
         with self.assertRaises(ValueError):
@@ -62,7 +67,7 @@ class HostTests(unittest.TestCase):
         config = self.approved()
         config["roles"]["coding"]["authorized"] = ["opus-high"]
         with patch("factory.coding.require") as require:
-            scheduler.route(issue("Anthropic", "High", "Feature"), config)
+            scheduler.route(issue("Anthropic", "Max", "Feature"), config)
         require.assert_called_once_with(config, "owner/project", "claude")
 
     def test_profile_and_fixture(self):

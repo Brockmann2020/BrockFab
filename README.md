@@ -200,14 +200,14 @@ Vor dem Betrieb die [Nutzungsbedingungen](https://code.claude.com/docs/en/legal-
 prüfen. Sie beschreiben gewöhnliche, individuelle Nutzung des Abos und äußern
 sich nicht ausdrücklich zu unbeaufsichtigter eigener Automatisierung.
 
-Danach in `config/profiles.json` die gewünschten `opus-*`-Profile aus der
+Danach in `config/profiles.json` die gewünschten `sonnet-*`- und `opus-*`-Profile aus der
 Vorlage übernehmen und unter `roles.ROLE.authorized` freigeben. Das Profil ist
 bei manuellen Starts immer anzugeben. Der erste Befehl startet keinen
 Modell-Turn, der zweite verbraucht Claude-Kontingent.
 
 ```bash
-python3 -m factory check-profile --fixture --profile opus-low
-python3 -m factory spawn --fixture architecture-ok --provider claude --profile opus-low
+python3 -m factory check-profile --fixture --profile sonnet-medium
+python3 -m factory spawn --fixture architecture-ok --provider claude --profile sonnet-medium
 ```
 
 Der Adapter verlangt ein Pro-, Max- oder Ultra-Abo und reicht keine
@@ -218,13 +218,24 @@ antwortendes Modell, ein Werkzeugaufruf, eine andere Geschwindigkeit oder
 gemeldete kostenpflichtige Zusatznutzung beendet den Auftrag. Zusatznutzung
 wird erst mit der ersten Antwort erkannt. Wer sie ausschließen will, schaltet
 sie im Claude-Konto ab. Der Modellkatalog stammt aus der CLI und belegt nicht,
-dass das Konto ein Modell nutzen darf. CLI 2.1.353 kennt Opus 5.5. Opus 5.6
-setzt laut [Dokumentation](https://code.claude.com/docs/en/model-config)
-mindestens 2.1.354 voraus. Bei einem Versionswechsel `VERSIONS` in
+dass das Konto ein Modell nutzen darf. CLI 2.1.353 kennt Sonnet 5.5
+und Opus 5.5. Die 5.6-Modelle setzen laut
+[Dokumentation](https://code.claude.com/docs/en/model-config) mindestens
+2.1.354 voraus. Bei einem Versionswechsel `VERSIONS` in
 `factory/providers/cli.py` und die Build-Argumente gemeinsam ändern.
 
-Für den Scheduler zusätzlich `scheduler.anthropic.enabled` setzen. Dessen
-`effort` ordnet Low bis Max den Claude-Profilen zu. Nur Tickets mit Provider
+Für den Scheduler zusätzlich `scheduler.anthropic.enabled` setzen und die
+zugeordneten Profile je Rolle freigeben. Ohne Effort im Ticket gilt für Claude
+`scheduler.anthropic.default`, in der Vorlage Medium.
+
+| Effort | Claude-Profil |
+|---|---|
+| Low | Sonnet 5.5 medium |
+| Medium (Standard) | Sonnet 5.5 high |
+| High | Opus 5.5 medium |
+| Max | Opus 5.5 high |
+
+Nur Tickets mit Provider
 Anthropic laufen über Claude. Ein leeres Feld bleibt bei OpenAI, auch während
 einer Providerpause.
 
@@ -266,7 +277,7 @@ Keine Tokens oder Auth-Dateien in das Repo kopieren.
    Nur full=true auf dem Default-Branch erlaubt Closes für dieses Issue.
    Sonst entsteht eine nicht schließende Referenz. Fehlende Freigaben
    verhindern einen Start. Der Host erfindet keine ADR-Nummern oder Pfade.
-4. Profile pro Rolle unter authorized zulassen. Low bedeutet Sol High,
+4. Profile pro Rolle unter authorized zulassen. Bei OpenAI bedeutet Low Sol High,
    Medium/High/Max entsprechen Astra Low/Medium/High. Nur wirklich verfügbare,
    geprüfte Profile verwenden. Anthropic ist ohne scheduler.anthropic.enabled
    gesperrt, Google immer.
