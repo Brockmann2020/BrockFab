@@ -8,8 +8,13 @@ import threading
 from contextlib import contextmanager
 
 
-async def connect(target):
-    if target not in ("chatgpt.com:443", "auth.openai.com:443"):
+# Claude gets no token endpoint: a renewed login could not be stored read-only.
+HOSTS = {"codex": ("chatgpt.com:443", "auth.openai.com:443"),
+         "claude": ("api.anthropic.com:443",)}
+
+
+async def connect(target, provider="codex"):
+    if target not in HOSTS[provider]:
         raise ValueError("Provider endpoint denied")
     addresses = await asyncio.get_running_loop().getaddrinfo(
         target.split(":")[0], 443, family=socket.AF_INET, type=socket.SOCK_STREAM)
@@ -19,7 +24,7 @@ async def connect(target):
     return await asyncio.open_connection(ip, 443)
 
 
-async def serve(reader, writer, ready):
+async def serve(reader, writer, ready, provider="codex"):
     peers = {}
     tasks = set()
     budget = 64 * 1024**2
@@ -53,7 +58,7 @@ async def serve(reader, writer, ready):
                 raise ValueError("Tunnel limit")
             if op == "open" and key not in peers and len(peers) < 12:
                 try:
-                    remote, peer = await asyncio.wait_for(connect(args[0]), 8)
+                    remote, peer = await asyncio.wait_for(connect(args[0], provider), 8)
                 except (ValueError, OSError):
                     await send(key, "close")
                     continue
@@ -77,16 +82,16 @@ async def serve(reader, writer, ready):
 
 
 @contextmanager
-def tunnel(cid):
+def tunnel(cid, provider="codex"):
     ready, stop = threading.Event(), threading.Event()
 
     async def run():
         proc = await asyncio.create_subprocess_exec(
-            "docker", "exec", "-i", cid, "node", "/opt/relay.mjs",
+            "docker", "exec", "-i", cid, "node", "/opt/relay.mjs", provider,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=131072)
         try:
-            task = asyncio.create_task(serve(proc.stdout, proc.stdin, ready))
+            task = asyncio.create_task(serve(proc.stdout, proc.stdin, ready, provider))
             while not stop.is_set() and not task.done():
                 await asyncio.sleep(.2)
             task.cancel()

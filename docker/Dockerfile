@@ -19,8 +19,18 @@ CMD ["sh", "-c", "codex --version && claude --version"]
 FROM providers AS architecture
 USER root
 RUN mkdir /input /job && chown node:node /job
-COPY docker/codex.mjs docker/references.mjs docker/relay.mjs /opt/
+COPY docker/codex.mjs docker/task.mjs docker/references.mjs docker/relay.mjs /opt/
 USER node
 WORKDIR /job
 ENTRYPOINT ["node", "/opt/codex.mjs"]
+CMD ["check"]
+
+# Separate image and login volume. A Claude worker never sees the Codex login.
+FROM providers AS claude
+USER root
+RUN mkdir /input /job && chown node:node /job
+COPY docker/claude.mjs docker/task.mjs docker/references.mjs docker/relay.mjs /opt/
+USER node
+WORKDIR /job
+ENTRYPOINT ["node", "/opt/claude.mjs"]
 CMD ["check"]

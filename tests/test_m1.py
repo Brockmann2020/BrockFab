@@ -95,8 +95,8 @@ class PilotTests(unittest.TestCase):
             raise RuntimeError("interrupted after PR")
         self.fail(endpoint)
 
-    def create(self, run_id, timeout, codex, mode):
-        self.assertTrue(codex)
+    def create(self, run_id, timeout, provider, mode):
+        self.assertEqual(provider, "codex")
         self.assertEqual(mode, "github")
         return offline_codex("", "--label", "ai-factory.mode=github",
                              "--label", "ai-factory.run=" + run_id)

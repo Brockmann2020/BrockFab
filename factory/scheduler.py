@@ -12,6 +12,7 @@ from . import board, branches, github, policy, prepare, publisher, runs
 from .providers import cli
 
 ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError)
+CLIENTS = {"OpenAI": "codex", "Anthropic": "claude"}
 TERMINAL = ("reconciled", "cancelled")
 
 
@@ -23,18 +24,29 @@ def provider_choice(requested, approved, paused):
     return next((p for p in supported if p not in paused), supported[0])
 
 
+def ladders(opts):
+    """Effort mappings of the providers approved in trusted configuration."""
+    approved = {"OpenAI": opts["effort"]}
+    extra = opts.get("anthropic", {})
+    if extra.get("enabled") is True:
+        approved["Anthropic"] = extra["effort"]
+    return approved
+
+
 def route(row, config, paused=(), *, check_runtime=True):
     if row["kind"] not in branches.TYPES or row["types"].get(row["kind"]) != row["type_id"]:
         raise ValueError("Issue-Typ fehlt oder ist unbekannt")
     role, category = branches.TYPES[row["kind"]]
-    if role == "coding" and check_runtime:
-        from . import coding
-        coding.require(config, row["repo"])
     opts = config["scheduler"]
     values = row["settings"]
     effort = values["Effort"] or "Low"
-    provider = provider_choice(values["Provider"], {"OpenAI"}, paused)
-    profile = cli.resolve(config, role, opts["effort"][effort], "Issue Effort "+effort, "codex")
+    efforts = ladders(opts)
+    # An empty field stays on OpenAI. Switching the subscription needs an explicit choice.
+    provider = provider_choice(values["Provider"] or "OpenAI", set(efforts), paused)
+    profile = cli.resolve(config, role, efforts[provider][effort], "Issue Effort "+effort, CLIENTS[provider])
+    if role == "coding" and check_runtime:
+        from . import coding
+        coding.require(config, row["repo"], profile["provider"])
     return dict(role=role, category=category, profile=profile, provider=provider,
                 effort=effort, paused=provider in paused, fallback=None)
 

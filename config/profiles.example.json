@@ -48,6 +48,26 @@
       "provider": "codex",
       "model": "gpt-6.2-sol",
       "effort": "low"
+    },
+    "opus-low": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "low"
+    },
+    "opus-medium": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "medium"
+    },
+    "opus-high": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "high"
+    },
+    "opus-xhigh": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "xhigh"
     }
   },
   "branches": {
@@ -70,6 +90,15 @@
       "High": "astra-medium",
       "Max": "astra-high"
     },
+    "anthropic": {
+      "enabled": false,
+      "effort": {
+        "Low": "opus-low",
+        "Medium": "opus-medium",
+        "High": "opus-high",
+        "Max": "opus-xhigh"
+      }
+    },
     "projects": {
       "brockmann2020/noesis": 1,
       "brockmann2020/brockfab": 2
@@ -83,6 +112,7 @@
     "version": "0.57.0",
     "template": "",
     "provider_image": "",
+    "claude_image": "",
     "cpus": 2,
     "memory_mib": 2048,
     "repositories": {

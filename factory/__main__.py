@@ -94,8 +94,8 @@ def execute(args):
             if args.profile or args.reason:
                 raise ValueError("Fake-Worker benötigen kein Modellprofil")
         else:
-            if args.fixture != "architecture-ok" or args.provider != "codex":
-                raise ValueError("Echter Worker nur für Codex und architecture-ok freigegeben")
+            if args.fixture != "architecture-ok":
+                raise ValueError("Echter Worker nur für architecture-ok freigegeben")
             profile = providers.resolve(github.settings(), ticket["role"], args.profile,
                                         args.reason, args.provider, fixture=True)
         if args.dry_run:
