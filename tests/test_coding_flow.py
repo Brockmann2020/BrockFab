@@ -247,7 +247,9 @@ class OfflineFlow(CodingFlow,unittest.TestCase):
         for _ in range(2):
             scheduler.tick(self.config,self.db)
         self.assertEqual(len(self.futures),2)
-        self.assertEqual(self.remote.calls,[])
+        # Only the blocked issue gets a comment, never the manually withdrawn one.
+        self.assertEqual(self.remote.calls,["issues/43/comments"])
+        self.assertIn(f"factory-blocked:{rid}",self.remote.comments[43][0]["body"])
         self.assertEqual(self.remote.rows[42]["status"],"Backlog")
         self.assertEqual(runs.load(rid)["state"],"failed")
 
@@ -291,9 +293,18 @@ class OfflineFlow(CodingFlow,unittest.TestCase):
                 result["evidence"][1]["exit_code"] = 0
                 (folder/"result.json").write_text(json.dumps(result))
         scheduler.tick(self.config,self.db)
-        self.assertEqual(self.remote.calls,[])
+        self.assert_only_errors_reported()
         for rid in self.futures:
             self.assertEqual(runs.load(rid)["state"],"failed")
+
+    def assert_only_errors_reported(self):
+        self.assertEqual(self.remote.refs,{"main":BASE})
+        self.assertEqual(sorted(self.remote.calls),["issues/42/comments","issues/43/comments"])
+        for rid in self.futures:
+            run = runs.load(rid)
+            body = self.remote.comments[run["issue"]][0]["body"]
+            self.assertIn(f"factory-blocked:{rid}",body)
+            self.assertIn(run["error"],body)
 
     def test_no_change_and_question_are_blockers(self):
         @contextlib.contextmanager
@@ -317,7 +328,7 @@ class OfflineFlow(CodingFlow,unittest.TestCase):
         self.config["sbx"]["repositories"][REPO]["checks"] = ["exit 2"]
         self.completed_workers()
         scheduler.tick(self.config,self.db)
-        self.assertEqual(self.remote.calls,[])
+        self.assert_only_errors_reported()
         for rid in self.futures:
             self.assertEqual(runs.load(rid)["state"],"failed")
             last = (runs.directory(rid)/"commands.jsonl").read_text().splitlines()[-1]

@@ -75,6 +75,81 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(run["question_id"], 7)
         self.assertNotIn("comment_id", run)
 
+    def blocked(self, error="Effort-Zuordnung fehlt", **issue):
+        """One blocked job on a simulated GitHub. Returns tick, comments and the board row."""
+        repo = "owner/project"
+        self.config["scheduler"]["enabled"] = True
+        self.config["publishers"][repo] = dict(login="test", auto_publish=True)
+        current = row(**{"status": "Blocked", **issue})
+        rid = scheduler.claim(self.db, row())
+        scheduler.mark(self.db, rid, "blocked", error)
+        remote = dict(comments=[], login="test", lose=None)
+
+        def get(endpoint):
+            return {"login": remote["login"]} if endpoint == "user" else list(remote["comments"])
+
+        def post(endpoint, payload):
+            self.assertEqual(endpoint, "repos/owner/project/issues/1/comments")
+            if remote["lose"] != "request":
+                remote["comments"].append(dict(payload, id=7, user={"login": "test"}))
+            if remote["lose"]:
+                raise RuntimeError("interrupted")
+
+        for target, value in ((("board", "preflight"), lambda _: dict(ready=True, items=[])),
+                              (("board", "observe"), lambda _: dict(current)),
+                              (("prepare", "get"), get), (("publisher", "post"), post)):
+            self.enterContext(patch(f"factory.{target[0]}.{target[1]}", value))
+        return rid, lambda: scheduler.tick(self.config, self.db)[0], remote, current
+
+    def test_blocked_reason_is_commented_once(self):
+        rid, tick, remote, _ = self.blocked()
+        for _ in range(3):
+            self.assertEqual((tick()["comment"], len(remote["comments"])), ("done", 1))
+        body = remote["comments"][0]["body"]
+        self.assertTrue(body.startswith(f"<!-- factory-blocked:{rid} -->\nBlocked"))
+        self.assertIn("Reason: Effort-Zuordnung fehlt\n", body)
+
+    def test_blocked_reason_hides_unsafe_text(self):
+        for error in ("@someone", "/home/user/file", "token: value", "Closes #7"):
+            with self.subTest(error=error):
+                _, tick, remote, _ = self.blocked(error)
+                self.assertEqual(tick()["comment"], "done")
+                self.assertNotIn(error, remote["comments"][0]["body"])
+                self.assertIn("not safe to publish", remote["comments"][0]["body"])
+                self.db.execute("DELETE FROM jobs")
+
+    def test_blocked_reason_after_lost_reply(self):
+        _, tick, remote, _ = self.blocked()
+        remote["lose"] = "reply"
+        self.assertEqual(tick()["comment"], "pending")
+        self.assertEqual((tick()["comment"], len(remote["comments"])), ("done", 1))
+
+    def test_unconfirmed_reason_is_never_repeated(self):
+        _, tick, remote, _ = self.blocked()
+        remote["lose"] = "request"
+        self.assertEqual(tick()["comment"], "pending")
+        remote["lose"] = None
+        job = tick()
+        self.assertEqual((job["comment"], remote["comments"]), ("pending", []))
+        self.assertIn("manuell abgleichen", job["comment_error"])
+
+    def test_blocked_reason_respects_board_and_identity(self):
+        _, tick, remote, current = self.blocked(status="Backlog")
+        self.assertIsNone(tick()["comment"])
+        current["status"] = "Blocked"
+        remote["login"] = "other"
+        self.assertEqual((tick()["comment"], remote["comments"]), ("failed", []))
+        remote["login"] = "test"
+        self.assertEqual((tick()["comment"], len(remote["comments"])), ("done", 1))
+
+    def test_question_needs_no_second_comment(self):
+        from factory import runs
+        rid, tick, remote, _ = self.blocked()
+        runs.directory(rid).mkdir(parents=True)
+        runs.save(dict(id=rid, scope=[], repo="owner/project", issue=1, state="needs_input", question_id=7))
+        self.assertIsNone(tick()["comment"])
+        self.assertEqual(remote["comments"], [])
+
     def test_eligibility(self):
         for arg in [dict(status=x) for x in ("Blocked","Backlog","In Progress","In Review","Done")] + [
                 dict(state="CLOSED"),dict(repo="foreign/repo"),dict(dependencies=1)]:

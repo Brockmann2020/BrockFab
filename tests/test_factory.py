@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from factory import github, policy, runs, runtime
+from factory import github, policy, publisher, runs, runtime
 from factory.__main__ import execute, parser
 from factory.providers import cli
 
@@ -127,9 +127,20 @@ class GithubTests(unittest.TestCase):
             for other in set(policy.ROLES) - {role}:
                 with self.assertRaises(ValueError):
                     policy.report_text(other, report)
-            report[next(iter(report))] = " "
-            with self.assertRaises(ValueError):
-                policy.report_text(role, report)
+            first = next(iter(report))
+            text = policy.report_text(role, dict(report, **{first: "Use results/<file>.md"}))
+            self.assertIn("results/&lt;file>.md", publisher.safe_text(text))
+            for key in report:
+                partial = dict(report, **{key: " "})
+                if key in policy.OPTIONAL_FIELDS:
+                    title = key.replace("_", " ").capitalize()
+                    self.assertIn(f"## {title}\nNone reported.", policy.report_text(role, partial))
+                else:
+                    with self.assertRaisesRegex(ValueError, key):
+                        policy.report_text(role, partial)
+                for broken in ({k: v for k, v in report.items() if k != key}, dict(report, **{key: None})):
+                    with self.assertRaises(ValueError):
+                        policy.report_text(role, broken)
 
     def test_findings_survive_empty_diff(self):
         ticket = policy.fixture("investigative-comment")
@@ -147,6 +158,7 @@ class GithubTests(unittest.TestCase):
             common, role = ticket["prompts"]
             self.assertIn("needs_input", common)
             self.assertIn("Never merge", common)
+            self.assertTrue(all(field in common for field in policy.OPTIONAL_FIELDS))
             self.assertNotIn("to the orchestrator", role)
             self.assertIn(ticket["role"].capitalize() + " Agent", role)
             self.assertNotIn("gpt-6", common + role)

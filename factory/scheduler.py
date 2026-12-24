@@ -81,6 +81,7 @@ def registry():
       CREATE TABLE IF NOT EXISTS cooldown(provider TEXT PRIMARY KEY, until REAL);
       CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, issue TEXT, state TEXT,
           admission TEXT, updated REAL, error TEXT, attempt INTEGER);
+      CREATE TABLE IF NOT EXISTS reports(id TEXT PRIMARY KEY, state TEXT, error TEXT);
       CREATE UNIQUE INDEX IF NOT EXISTS active ON jobs(issue)
           WHERE state NOT IN ('reconciled','cancelled');
     """)
@@ -258,6 +259,37 @@ def reconcile(db, job, config):
                  sync_error or run.get("question") or run.get("error") or "Ergebnis prüfen")
 
 
+def report(db, job, config):
+    """Explain a Blocked issue once, without a model. Questions already have their own comment."""
+    rid = job["id"]
+    known = db.execute("SELECT state FROM reports WHERE id=?", (rid,)).fetchone()
+    if known and known["state"] == "done":
+        return
+    if (runs.directory(rid)/"status.json").exists() and runs.load(rid).get("question_id"):
+        return
+
+    def save(state, error=None):
+        db.execute("INSERT OR REPLACE INTO reports VALUES (?,?,?)", (rid,state,error))
+
+    pending = bool(known and known["state"] == "pending")
+    try:
+        row = json.loads(job["admission"])
+        author = config["publishers"][row["repo"]]
+        if author["auto_publish"] is not True:
+            raise ValueError("Publikation nicht autorisiert")
+        current = board.observe(dict(repo=row["repo"],admission=row))
+        if current["status"] != "Blocked" or current["state"] != "OPEN":
+            return
+        def reserve():
+            nonlocal pending
+            pending = True
+            save("pending")
+        publisher.report_blocked(row,rid,job["error"] or "",author["login"],pending,reserve)
+        save("done")
+    except ERRORS as exc:
+        save("pending" if pending else "failed",str(exc))
+
+
 def tick(config, db):
     opts = config["scheduler"]
     if opts["enabled"] is not True:
@@ -309,6 +341,8 @@ def tick(config, db):
         launch(db,row,config)
         active.add(row["issue_id"])
         busy += 1
+    for job in db.execute("SELECT * FROM jobs WHERE state='blocked'").fetchall():
+        report(db,job,config)
     return status(db)
 
 
@@ -337,7 +371,9 @@ def discard(db, job):
 
 
 def status(db):
-    return [dict(x) for x in db.execute("SELECT id,issue,state,updated,error,attempt FROM jobs")]
+    return [dict(x) for x in db.execute("""SELECT jobs.id,issue,jobs.state,updated,jobs.error,attempt,
+                                           reports.state AS comment,reports.error AS comment_error
+                                           FROM jobs LEFT JOIN reports ON reports.id=jobs.id""")]
 
 
 def command(args):
