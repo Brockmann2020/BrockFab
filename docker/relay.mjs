@@ -1,12 +1,18 @@
 // Trusted provider container only. No listener on the host or in the coding VM.
 import http from "node:http";
 import readline from "node:readline";
+const HOSTS = {
+  codex: /^(auth\.openai\.com|chatgpt\.com):443$/,
+  // No token endpoint. Coding must not rotate a login it cannot store.
+  claude: /^api\.anthropic\.com:443$/
+};
+const allowed = HOSTS[process.argv[2] ?? "codex"];
 const peers = new Map();
 let next = 0;
 const send = (...fields) => process.stdout.write(JSON.stringify(fields) + "\n");
 const server = http.createServer({maxHeaderSize:4096}, (_, res) => res.writeHead(403).end());
 server.on("connect", (req, stream, head) => {
-  if (peers.size >= 12 || head.length || !/^(auth\.openai\.com|chatgpt\.com):443$/.test(req.url)) {
+  if (peers.size >= 12 || head.length || !allowed.test(req.url)) {
     stream.end("HTTP/1.1 403 Forbidden\r\n\r\n");
     return;
   }

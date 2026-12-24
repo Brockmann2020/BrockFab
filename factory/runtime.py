@@ -12,6 +12,11 @@ IMAGE = "ai-factory-fixture:local"
 ARCHITECTURE = "ai-factory-architecture:local"
 CODEX_VOLUME = "ai-factory-codex-home"
 CODEX_HOME = f"type=volume,src={CODEX_VOLUME},dst=/home/node"
+CLAUDE = "ai-factory-claude:local"
+CLAUDE_VOLUME = "ai-factory-claude-home"
+CLAUDE_HOME = f"type=volume,src={CLAUDE_VOLUME},dst=/home/node"
+# Image and login volume stay separate per provider.
+WORKERS = {"codex": (ARCHITECTURE, CODEX_HOME), "claude": (CLAUDE, CLAUDE_HOME)}
 LIMIT = 8 * 1024 * 1024
 
 
@@ -55,11 +60,12 @@ def doctor(providers=False):
     return report
 
 
-def create(run_id, timeout, codex=False, mode="fixture"):
-    if codex:
-        worker = ["--network=bridge", "--user=1000:1000", "--mount", CODEX_HOME, ARCHITECTURE]
-    else:
+def create(run_id, timeout, provider="fake", mode="fixture"):
+    if provider == "fake":
         worker = ["--network=none", "--user=10001:10001", IMAGE]
+    else:
+        image, home = WORKERS[provider]
+        worker = ["--network=bridge", "--user=1000:1000", "--mount", home, image]
     return docker("create", "--pull=never", "--name", "factory-" + run_id,
                   "--label", f"ai-factory.mode={mode}", "--label", "ai-factory.run=" + run_id,
                   "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -93,7 +99,8 @@ def logs(cid):
     lines = docker("logs", "--tail=20", cid).splitlines()
     return "\n".join(line for line in lines if line in {
         "fixture started", "fixture finished", "fixture failed",
-        "codex profile verified", "codex finished"
+        "codex profile verified", "codex finished",
+        "claude profile verified", "claude finished"
     })
 
 
@@ -170,7 +177,7 @@ class DockerJob:
 
     def create(self):
         r = self.run
-        self.cid = create(r["id"], r["timeout"], codex=r["profile"]["provider"] != "fake", mode=r["mode"])
+        self.cid = create(r["id"], r["timeout"], provider=r["profile"]["provider"], mode=r["mode"])
         return self.cid
 
     def start(self, source):

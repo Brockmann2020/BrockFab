@@ -12,6 +12,7 @@ from . import board, branches, github, policy, prepare, publisher, runs
 from .providers import cli
 
 ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError)
+CLIENTS = {"OpenAI": "codex", "Anthropic": "claude"}
 TERMINAL = ("reconciled", "cancelled")
 
 
@@ -23,18 +24,33 @@ def provider_choice(requested, approved, paused):
     return next((p for p in supported if p not in paused), supported[0])
 
 
+def ladders(opts):
+    """Default effort and mapping of each provider approved in trusted configuration."""
+    approved = {"OpenAI": ("Low", opts["effort"])}
+    extra = opts.get("anthropic", {})
+    if extra.get("enabled") is True:
+        # Incomplete settings must only stop tickets that select this provider.
+        approved["Anthropic"] = (extra.get("default"), extra.get("effort") or {})
+    return approved
+
+
 def route(row, config, paused=(), *, check_runtime=True):
     if row["kind"] not in branches.TYPES or row["types"].get(row["kind"]) != row["type_id"]:
         raise ValueError("Issue-Typ fehlt oder ist unbekannt")
     role, category = branches.TYPES[row["kind"]]
-    if role == "coding" and check_runtime:
-        from . import coding
-        coding.require(config, row["repo"])
     opts = config["scheduler"]
     values = row["settings"]
-    effort = values["Effort"] or "Low"
-    provider = provider_choice(values["Provider"], {"OpenAI"}, paused)
-    profile = cli.resolve(config, role, opts["effort"][effort], "Issue Effort "+effort, "codex")
+    approved = ladders(opts)
+    # An empty field stays on OpenAI. Switching the subscription needs an explicit choice.
+    provider = provider_choice(values["Provider"] or "OpenAI", set(approved), paused)
+    default, profiles = approved[provider]
+    effort = values["Effort"] or default
+    if effort not in profiles:
+        raise ValueError(f"Effort-Zuordnung fehlt für {provider}: {effort or 'default'}")
+    profile = cli.resolve(config, role, profiles[effort], "Issue Effort "+effort, CLIENTS[provider])
+    if role == "coding" and check_runtime:
+        from . import coding
+        coding.require(config, row["repo"], profile["provider"])
     return dict(role=role, category=category, profile=profile, provider=provider,
                 effort=effort, paused=provider in paused, fallback=None)
 
@@ -118,6 +134,17 @@ def confirm(run, ticket):
         raise ValueError("Externe Statusänderung")
     if opts["schema"].get(a["repo"]) != a["schema"]:
         raise ValueError("Schemafreigabe geändert")
+
+
+def login_ready(row, config):
+    """The Coding client cannot store a renewed Claude login. Renew it before the claim."""
+    if row.get("error") or row["role"] != "coding" or row["profile"]["provider"] != "claude":
+        return True
+    try:
+        return cli.renew(row["profile"], config["sbx"]["claude_image"], config["scheduler"]["timeout"])
+    except ERRORS as exc:
+        row["error"] = str(exc)
+        return True
 
 
 def launch(db, row, config):
@@ -276,6 +303,9 @@ def tick(config, db):
             reserved.update(writes)
         except ValueError as exc:
             row.setdefault("error",str(exc))
+        if not login_ready(row,config):
+            # Too short for this run, too long for the CLI to renew. Todo is retried next tick.
+            continue
         launch(db,row,config)
         active.add(row["issue_id"])
         busy += 1

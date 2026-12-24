@@ -54,8 +54,8 @@ def plan(args):
         missing.append("Geprüfter Snapshot-Hash")
     if args.role == "coding":
         missing.append("Coding erfordert eine verifizierte sbx-Umgebung und einen Todo-Claim")
-    elif args.role not in ("architecture", "investigative") or args.provider != "codex":
-        missing.append("Nur Dokumente und Recherche mit Codex")
+    elif args.role not in ("architecture", "investigative"):
+        missing.append("Nur Dokumente und Recherche")
     rid = args.run_id or uuid.uuid4().hex
     preview = {}
     if args.snapshot and not missing:

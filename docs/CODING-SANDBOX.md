@@ -27,6 +27,17 @@ fixture or a working Architecture login alone does not establish this.
    `docker exec` pipes to reach only `chatgpt.com:443` and `auth.openai.com:443`
    via public IPv4 addresses. There is no host TCP listener. TLS stays with
    the trusted client. The proxy limits destinations, not URL paths.
+   A Claude assignment uses the image pinned as `claude_image` and the
+   `ai-factory-claude-home` volume instead. Its proxy reaches only
+   `api.anthropic.com:443`. The client requires a Claude Pro, Max or Ultra
+   login and rejects paid overage. A renewed login could not be stored in the
+   read-only volume, so the token endpoint stays unreachable and a login that
+   expires before the deadline fails admission to the provider (exit 19). The
+   scheduler therefore checks the login with the pinned image and the writable
+   volume before it claims a Claude Coding ticket. This also renews an expired
+   login. A login that is too short for the run but not yet renewable leaves
+   the ticket in Todo until a later tick. The CLI renews within the last five
+   minutes, so with a 20 minute timeout this can take up to 25 minutes.
 4. The client returns a typed command or final summary. The host determines the
    VM, executable wrapper and working directory. Only the script and sanitized
    files enter the VM. Each command runs as UID 10001 in a fresh Bubblewrap
@@ -114,6 +125,11 @@ sbx --no-input template ls --all --digests --no-trunc --json
 docker build --target architecture --build-arg CODEX_VERSION=0.179.0 --build-arg CLAUDE_VERSION=2.1.353 -f docker/Dockerfile -t brockfab-coding:local .
 docker image inspect --format '{{.Id}}' brockfab-coding:local
 ```
+
+For Claude build `--target claude` the same way and record its image ID as
+`sbx.claude_image`. An empty value keeps Claude Coding disabled. The general
+sbx doctor checks the Codex client. Admission checks the client of the
+selected profile.
 
 ## Local configuration
 

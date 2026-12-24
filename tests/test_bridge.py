@@ -36,6 +36,7 @@ class BridgeContainerTests(unittest.TestCase):
             "codex": b'#!/bin/sh\nexec node /input/peer.cjs "$@"\n',
             "peer.cjs": (policy.FIXTURES / "bridge-peer.cjs").read_bytes(),
             "codex.mjs": (policy.ROOT / "docker/codex.mjs").read_bytes(),
+            "task.mjs": (policy.ROOT / "docker/task.mjs").read_bytes(),
             "references.mjs": (policy.ROOT / "docker/references.mjs").read_bytes()
         }
         buffer = io.BytesIO()
@@ -84,6 +85,12 @@ class BridgeContainerTests(unittest.TestCase):
 
 
     def test_relay_with_synthetic_endpoint(self):
+        for provider, host, denied in (("codex", "chatgpt.com:443", "api.anthropic.com:443"),
+                                       ("claude", "api.anthropic.com:443", "platform.claude.com:443")):
+            with self.subTest(provider=provider):
+                self.check_relay(provider, host, denied)
+
+    def check_relay(self, provider, host, denied):
         cid = runtime.docker("create", "--network=none", "--pull=never", "--cap-drop=ALL",
                              "--security-opt=no-new-privileges", "--user=1000:1000",
                              "--entrypoint=sleep", runtime.ARCHITECTURE, "30")
@@ -92,7 +99,8 @@ class BridgeContainerTests(unittest.TestCase):
         runtime.docker("start",cid)
         observed = []
 
-        async def connect(destination):
+        async def connect(destination, client):
+            self.assertEqual(client, provider)
             observed.append(destination)
             stream = asyncio.StreamReader()
             class Endpoint:
@@ -117,7 +125,7 @@ function check(dest, expected) {
     socket.on("error", reject);
     socket.once("data", head => {
       assert.match(head.toString(), expected);
-      if (dest !== "chatgpt.com:443") { socket.destroy(); return resolve(); }
+      if (dest !== "ALLOWED") { socket.destroy(); return resolve(); }
       socket.once("data", reply => {
         assert.equal(reply.toString(), "synthetic-response");
         socket.destroy();
@@ -130,10 +138,11 @@ function check(dest, expected) {
 (async () => {
   await check("github.com:443", /403/);
   await check("127.0.0.1:443", /403/);
-  await check("chatgpt.com:443", /200/);
+  await check("DENIED", /403/);
+  await check("ALLOWED", /200/);
   console.log("ok");
 })();
-"""
-        with patch.object(relay, "connect", connect), relay.tunnel(cid):
+""".replace("ALLOWED", host).replace("DENIED", denied)
+        with patch.object(relay, "connect", connect), relay.tunnel(cid, provider):
             self.assertEqual(runtime.docker("exec",cid,"node","-e",probe),"ok")
-        self.assertEqual(observed,["chatgpt.com:443",b"synthetic-request"])
+        self.assertEqual(observed,[host,b"synthetic-request"])

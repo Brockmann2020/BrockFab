@@ -1,6 +1,7 @@
 """Provider protocols for isolated containers. No credential lookup or host execution."""
 import json
 import re
+import time
 
 from .. import runtime
 
@@ -59,6 +60,25 @@ ERRORS = {
     17: "Codex-Protokollfehler",
     18: "Codex hat keine Standardgeschwindigkeit bestätigt",
 }
+CLAUDE_ERRORS = {
+    10: "Claude-Abo-Login fehlt oder ist abgelaufen. bash docker/login-claude.sh ausführen.",
+    11: "Claude Pro, Max oder Ultra im Worker nicht bestätigt",
+    12: "Modell oder Denkstufe nicht verfügbar oder geändert",
+    13: "Unerwartete Werkzeuganfrage",
+    14: "Claude-Turn fehlgeschlagen",
+    15: "Kontingent, Rate-Limit oder kostenpflichtige Zusatznutzung erreicht",
+    16: "Claude-Ausgabe ungültig",
+    17: "Claude-Protokollfehler",
+    18: "Claude hat keine Standardgeschwindigkeit bestätigt",
+    19: "Claude-Zugang läuft vor Auftragsende ab. Nach Ablauf mit check-profile erneuern.",
+}
+# Beyond the run timeout: preparation, VM start and the margin checked by the adapter.
+LOGIN_MARGIN = 600
+AUTHENTICATION = {"codex": "chatgpt", "claude": "claude.ai"}
+
+
+def explain(provider, code, default):
+    return {"codex": ERRORS, "claude": CLAUDE_ERRORS}.get(provider, {}).get(code, default)
 
 
 def resolve(config, role, override=None, reason=None, provider=None, *, fixture=False):
@@ -87,23 +107,34 @@ def resolve(config, role, override=None, reason=None, provider=None, *, fixture=
                 service_tier="default")
 
 
-def verify(profile):
+def verify(profile, image=None):
     if profile.get("service_tier") != "default":
         raise ValueError("Standardgeschwindigkeit erforderlich")
-    if profile["provider"] != "codex":
-        raise ValueError("Nur Codex ist für den Pilotlauf freigegeben")
+    provider = profile["provider"]
+    if provider not in runtime.WORKERS:
+        raise ValueError("Unbekannter Anbieter")
+    default, home = runtime.WORKERS[provider]
     details = json.loads(runtime.docker(
         "run", "--rm", "--pull=never", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-        "--mount", runtime.CODEX_HOME, runtime.ARCHITECTURE, "check"))
+        "--mount", home, image or default, "check"))
     if "error" in details:
         code = {"login": 10, "plan": 11}.get(details["error"], 17)
-        raise RuntimeError(ERRORS[code])
-    if details.get("authentication") != "chatgpt":
-        raise RuntimeError(ERRORS[10])
+        raise RuntimeError(explain(provider, code, "Protokollfehler"))
+    if details.get("authentication") != AUTHENTICATION[provider]:
+        raise RuntimeError(explain(provider, 10, "Login fehlt"))
     for entry in details["models"]:
         if entry["model"] == profile["model"] and profile["effort"] in entry["efforts"]:
-            return dict(available=True, profile=profile, authentication="chatgpt", name=entry["name"])
+            report = dict(available=True, profile=profile, authentication=AUTHENTICATION[provider], name=entry["name"])
+            return dict(report, expires=details["expires"]) if "expires" in details else report
     raise ValueError(f"{ERRORS[12]}: {profile['model']} / {profile['effort']}")
+
+
+def renew(profile, image, timeout):
+    """Renew a Claude login where it can be stored. True if it outlasts a read-only Coding run."""
+    expires = verify(profile, image).get("expires")
+    if type(expires) is not int:
+        raise ValueError("Claude-Image meldet kein Login-Ende. Neu bauen und claude_image pinnen.")
+    return expires / 1000 > time.time() + timeout + LOGIN_MARGIN
 
 
 def probe(provider):
@@ -112,7 +143,7 @@ def probe(provider):
                             "--cap-drop=ALL", "--security-opt=no-new-privileges",
                             "ai-factory-providers:local", provider, "--version")
     return {"version": version, "available": version in actual.split(),
-            "authentication": "unchecked" if provider == "codex" else "blocked"}
+            "authentication": "unchecked"}
 
 
 def invocation(profile, role):

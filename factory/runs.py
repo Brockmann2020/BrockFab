@@ -84,12 +84,12 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
     if isolated:
         config = github.settings()
         if (not run_id or not ticket.get("admission") or ticket.get("backend") != "sbx"
-                or ticket["admission"]["status"] != "Todo" or profile["provider"] != "codex"):
+                or ticket["admission"]["status"] != "Todo" or profile["provider"] not in cli.VERSIONS):
             raise ValueError("Coding requires a scheduled sbx assignment")
         ticket.update(sbx=config["sbx"], owner_key=uuid.uuid4().hex)
     if profile:
         if not snapshot and (case != "architecture-ok" or ticket["paths"] != [policy.ADR]):
-            raise ValueError("Codex ist nur für architecture-ok zugelassen")
+            raise ValueError("Echte Worker sind nur für architecture-ok zugelassen")
         ticket["profile"] = profile
     run_id = run_id or uuid.uuid4().hex
     folder = directory(run_id)
@@ -230,8 +230,7 @@ def refresh(run_id, stop=False):
             save(run, state="timed_out")
         elif code:
             error = f"Worker-Exit {code}"
-            if run["profile"]["provider"] == "codex":
-                error = cli.ERRORS.get(code, error)
+            error = cli.explain(run["profile"]["provider"], code, error)
             save(run, state="failed", error=error)
         else:
             save(run, state="validating")

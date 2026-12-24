@@ -65,7 +65,7 @@ def preview(run):
     selected = ticket.get("admission", {})
     fields = selected.get("settings", {})
     requested = ("manual" if not selected else
-                 f"{fields['Provider'] or 'Auto'} / {fields['Effort'] or 'Low'} / "
+                 f"{fields['Provider'] or 'Auto'} / {selected.get('effort') or fields['Effort'] or 'Low'} / "
                  f"{fields['Priority'] or 'Medium'}")
     paths = safe_text(", ".join(run["changed"]) or "—")
     comment = (f"{marker}\nRun {run['id']}\n\n{summary}\n\nFiles: {paths}\n"

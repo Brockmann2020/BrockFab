@@ -58,7 +58,7 @@ eines echten providerübergreifenden Wechsels.
 | Coding | Lokaler sbx-Adapter hinter Freigabeprüfung. [Teststand und offene Nachweise](CODING-SANDBOX.md). |
 | Experimente | Weiterhin nur lokale Simulation. |
 | Review | Deaktiviert. Menschlicher Merge. |
-| Provider | OpenAI über Codex im Standardtempo. Sol High ist Low. Astra-Zuordnungen sind konfigurierbar, keine neue Verfügbarkeits- oder Kostenfreigabe. Anthropic und Google sind deaktiviert. |
+| Provider | OpenAI über Codex im Standardtempo. Sol High ist Low. Astra-Zuordnungen sind konfigurierbar, keine neue Verfügbarkeits- oder Kostenfreigabe. Google ist deaktiviert. Claude Code ist für Dokumente, Recherche und Coding angebunden, aber gesperrt. Offline mit der echten CLI 2.1.353 und simulierter API geprüft. Am 24.12.2026 ein echter Pilotlauf mit dem lokalen Architecture-Fixture und Sonnet 5.5 medium bestanden. Investigative, Coding und Scheduler mit Claude nur offline geprüft. |
 
 Der bisherige Dokumenten-Worker nutzt ein Provider-Volume und Bridge-Netzwerk.
 Coding trennt Provider und Shell. Die lokalen VM-Tests mit simuliertem Provider und GitHub sind bestanden. Die Betriebsfreigabe steht aus. Keine Weitergabe von GH-Token

@@ -74,7 +74,7 @@ Für fremden Code und freien Provider-Egress ist dieser Betrieb ungeeignet.
 ## Isolierte Coding-Worker
 
 Feature und Bug benötigen einen bestätigten Todo-Auftrag, eine separat
-geprüfte lokale Docker Sandbox und einen freigegebenen Codex-Client. Der
+geprüfte lokale Docker Sandbox und einen freigegebenen Codex- oder Claude-Client. Der
 Ausführungsweg ist standardmäßig gesperrt. `python3 -B -m factory doctor --sbx`
 zeigt fehlende Voraussetzungen. Der normale Docker-Test verwendet nur
 synthetische Tickets. Die [Anleitung für Coding](docs/CODING-SANDBOX.md)
@@ -164,8 +164,8 @@ sparsamere `roles.architecture.fixture_profile` (sol-low) vor dem Rollenprofil.
 `check-profile --fixture` prüft diesen Teststandard. `--profile sol-high`
 reproduziert die Profilwahl des ersten echten Laufs. Nur Architecture ist für den echten Fixture-Pilot
 freigeschaltet. Astra ist für Jobs noch nicht freigegeben.
-Claude bleibt als späterer Provider vorgesehen. Es gibt keinen automatischen
-Modellwechsel oder API-Fallback.
+Claude Code ist als zweiter Provider integriert und standardmäßig gesperrt.
+Es gibt keinen automatischen Modellwechsel oder API-Fallback.
 
 Die Geschwindigkeit ist für alle Codex-Profile auf Standard festgelegt.
 Fast und Ultrafast sind deaktiviert. Der Adapter setzt `serviceTier` beim
@@ -181,6 +181,66 @@ Referenzen für [Codex exec](https://developers.openai.com/codex/noninteractive/
 [Claude-Login](https://code.claude.com/docs/en/authentication),
 [Modellwechsel](https://code.claude.com/docs/en/model-config) und
 [Anthropic-Bedingungen](https://www.anthropic.com/legal/consumer-terms).
+
+## Claude Code als zweiter Provider
+
+Claude läuft in einem eigenen Image mit eigenem Login-Volume. Codex-Worker
+sehen den Claude-Login nicht und umgekehrt. Beide Adapter teilen sich
+`docker/task.mjs` für Auftragskontext, Pfadprüfung und Ergebnisformat.
+
+```bash
+docker build --target claude --build-arg CODEX_VERSION=0.179.0 --build-arg CLAUDE_VERSION=2.1.353 -f docker/Dockerfile -t ai-factory-claude:local .
+bash docker/login-claude.sh
+```
+
+Der Login zeigt einen Link für den Browser und fragt den Code im Terminal ab.
+Zugangsdaten liegen im Klartext im Docker-Volume `ai-factory-claude-home`.
+Abmelden mit `docker run --rm --pull=never --cap-drop=ALL --security-opt=no-new-privileges --mount type=volume,src=ai-factory-claude-home,dst=/home/node ai-factory-providers:local claude auth logout`.
+Vor dem Betrieb die [Nutzungsbedingungen](https://code.claude.com/docs/en/legal-and-compliance)
+prüfen. Sie beschreiben gewöhnliche, individuelle Nutzung des Abos und äußern
+sich nicht ausdrücklich zu unbeaufsichtigter eigener Automatisierung.
+
+Danach in `config/profiles.json` die gewünschten `sonnet-*`- und `opus-*`-Profile aus der
+Vorlage übernehmen und unter `roles.ROLE.authorized` freigeben. Das Profil ist
+bei manuellen Starts immer anzugeben. Der erste Befehl startet keinen
+Modell-Turn, der zweite verbraucht Claude-Kontingent.
+
+```bash
+python3 -m factory check-profile --fixture --profile sonnet-medium
+python3 -m factory spawn --fixture architecture-ok --provider claude --profile sonnet-medium
+```
+
+Der Adapter verlangt ein Pro-, Max- oder Ultra-Abo und reicht keine
+API-Schlüssel oder anderen Umgebungsvariablen weiter. Vor dem Turn bestätigt
+die CLI Modell und Denkstufe. Native Werkzeuge, MCP, Skills, Einstellungen aus
+dem Volume, Fast Mode und Modell-Fallbacks sind abgeschaltet. Ein anderes
+antwortendes Modell, ein Werkzeugaufruf, eine andere Geschwindigkeit oder
+gemeldete kostenpflichtige Zusatznutzung beendet den Auftrag. Zusatznutzung
+wird erst mit der ersten Antwort erkannt. Wer sie ausschließen will, schaltet
+sie im Claude-Konto ab. Der Modellkatalog stammt aus der CLI und belegt nicht,
+dass das Konto ein Modell nutzen darf. CLI 2.1.353 kennt Sonnet 5.5
+und Opus 5.5. Die 5.6-Modelle setzen laut
+[Dokumentation](https://code.claude.com/docs/en/model-config) mindestens
+2.1.354 voraus. Bei einem Versionswechsel `VERSIONS` in
+`factory/providers/cli.py` und die Build-Argumente gemeinsam ändern.
+
+Für den Scheduler zusätzlich `scheduler.anthropic.enabled` setzen und die
+zugeordneten Profile je Rolle freigeben. Ohne Effort im Ticket gilt für Claude
+`scheduler.anthropic.default`, in der Vorlage Medium.
+
+| Effort | Claude-Profil |
+|---|---|
+| Low | Sonnet 5.5 medium |
+| Medium (Standard) | Sonnet 5.5 high |
+| High | Opus 5.5 medium |
+| Max | Opus 5.5 high |
+
+Nur Tickets mit Provider
+Anthropic laufen über Claude. Ein leeres Feld bleibt bei OpenAI, auch während
+einer Providerpause.
+
+`FACTORY_DOCKER_TESTS=1 FACTORY_CLAUDE_TESTS=1` testet die echte CLI ohne
+Netzwerk gegen eine simulierte API mit synthetischem Login.
 
 ## Deterministischer Scheduler
 
@@ -217,9 +277,10 @@ Keine Tokens oder Auth-Dateien in das Repo kopieren.
    Nur full=true auf dem Default-Branch erlaubt Closes für dieses Issue.
    Sonst entsteht eine nicht schließende Referenz. Fehlende Freigaben
    verhindern einen Start. Der Host erfindet keine ADR-Nummern oder Pfade.
-4. Profile pro Rolle unter authorized zulassen. Low bedeutet Sol High,
+4. Profile pro Rolle unter authorized zulassen. Bei OpenAI bedeutet Low Sol High,
    Medium/High/Max entsprechen Astra Low/Medium/High. Nur wirklich verfügbare,
-   geprüfte Profile verwenden. Anthropic und Google sind gesperrt.
+   geprüfte Profile verwenden. Anthropic ist ohne scheduler.anthropic.enabled
+   gesperrt, Google immer.
    Leere Felder erlauben Defaults. Lesefehler stoppen die Aufnahme.
 5. Nur nach Freigabe scheduler.enabled setzen. `python3 -B -m factory tick`
    führt einen Durchlauf aus, `python3 -B -m factory serve` pollt im Vordergrund.

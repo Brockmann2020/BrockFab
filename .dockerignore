@@ -7,3 +7,5 @@
 !factory/providers/fake.py
 !docker/references.mjs
 !docker/relay.mjs
+!docker/task.mjs
+!docker/claude.mjs

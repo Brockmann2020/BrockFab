@@ -12,19 +12,19 @@ import time
 from . import coding_scope, controller, github, lifecycle, policy, runs, sbx, workspace
 
 
-def readiness(config):
+def readiness(config, provider="codex"):
     report = sbx.doctor(config)
     try:
-        controller.check_host(config.get("sbx") or {})
+        controller.check_host(config.get("sbx") or {}, provider)
     except (OSError, RuntimeError, ValueError, AttributeError) as exc:
         report["errors"].append(str(exc))
     report["ready"] = not report["errors"]
     return report
 
 
-def require(config, repo):
+def require(config, repo, provider="codex"):
     coding_scope.profile(config, repo)
-    report = readiness(config)
+    report = readiness(config, provider)
     if not report["ready"]:
         raise ValueError("Coding disabled: " + "; ".join(report["errors"]))
 
@@ -74,7 +74,7 @@ class SandboxJob:
         self.run = run
 
     def ready(self):
-        require(github.settings(), self.run["repo"])
+        require(github.settings(), self.run["repo"], self.run["profile"]["provider"])
 
     def create(self):
         # The VM itself is acquired asynchronously after the claim is persisted.
