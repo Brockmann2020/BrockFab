@@ -3,7 +3,10 @@ import asyncio
 import fcntl
 import json
 import os
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -72,13 +75,31 @@ class SupervisorTests(unittest.TestCase):
         self.start.assert_not_called()
 
     def test_lost_provider_and_deadline(self):
-        for error, expected in ((TimeoutError(), "timed_out"), (InterruptedError(), "cancelled"),
+        for error, expected in ((TimeoutError(), "timed_out"), (runs.Stalled("silent"), "timed_out"), (InterruptedError(), "cancelled"),
                                 (controller.ProviderExit(15), "failed")):
             run, folder = self.job()
             with patch("factory.coding.check_admission",side_effect=error):
                 coding.supervise(run)
-            self.assertEqual(runs.refresh(run["id"])["state"],expected)
+            result = runs.refresh(run["id"])
+            self.assertEqual(result["state"],expected)
+            if isinstance(error, runs.Stalled):
+                self.assertEqual(result["error"],"silent")
         self.validate.assert_not_called()
+
+    def test_silent_provider(self):
+        # Answers after one second. Only missing provider data may end the turn.
+        script = "import sys,time; sys.stdin.readline(); time.sleep(2.5); print('{}',flush=True)"
+        for alive in (True, False):
+            with subprocess.Popen([sys.executable,"-I","-c",script], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE) as proc, patch.object(controller,"SILENCE",0.5):
+                start = time.monotonic()
+                last = time.monotonic if alive else lambda: start
+                if alive:
+                    self.assertEqual(controller.exchange(proc,{},"claude",last),{})
+                else:
+                    with self.assertRaisesRegex(runs.Stalled,"no data"):
+                        controller.exchange(proc,{},"claude",last)
+                proc.kill()
 
     def test_wrong_owner(self):
         run, folder = self.job()

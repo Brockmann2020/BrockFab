@@ -3,11 +3,12 @@ import contextlib
 import json
 import os
 import re
+import select
 import subprocess
 import time
 import uuid
 
-from . import relay, runtime
+from . import relay, runs, runtime
 from .providers import cli
 
 
@@ -20,6 +21,10 @@ class ProviderExit(RuntimeError):
 # Trusted configuration key of the pinned image and the login volume per provider.
 CLIENTS = {"codex": ("provider_image", runtime.CODEX_VOLUME),
            "claude": ("claude_image", runtime.CLAUDE_VOLUME)}
+
+
+# A model may think for a long time, but its open stream still carries keep-alive data.
+SILENCE = 600
 
 
 def client(run):
@@ -76,12 +81,16 @@ def validate(info, volume=runtime.CODEX_VOLUME):
         raise ValueError("Unsafe provider container")
 
 
-def exchange(proc, frame, provider="codex"):
+def exchange(proc, frame, provider="codex", last=None):
     data = json.dumps(frame).encode()
     if len(data) > 1024**2:
         raise ValueError("Provider input too large")
     proc.stdin.write(data+b"\n")
     proc.stdin.flush()
+    sent = time.monotonic()
+    while last and not select.select([proc.stdout], [], [], 1)[0]:
+        if time.monotonic() - max(sent, last()) > SILENCE:
+            raise runs.Stalled(f"Model provider sent no data for {SILENCE // 60} minutes")
     reply = proc.stdout.readline(65538)
     if not reply:
         raise ProviderExit(proc.wait(timeout=10), provider)
@@ -117,15 +126,15 @@ def session(run):
             time.sleep(.1)
         else:
             raise RuntimeError("Provider container did not start")
-        with relay.tunnel(cid, provider):
-            catalog = exchange(proc, {"check":True}, provider)
+        with relay.tunnel(cid, provider) as last:
+            catalog = exchange(proc, {"check":True}, provider, last)
             profile = run["profile"]
             if (catalog["authentication"] != cli.AUTHENTICATION[provider]
                     or profile["service_tier"] != "default"
                     or not any(m["model"] == profile["model"] and profile["effort"] in m["efforts"]
                                for m in catalog["models"])):
                 raise ValueError("Unverified subscription or profile")
-            yield lambda request: exchange(proc, request, provider)
+            yield lambda request: exchange(proc, request, provider, last)
             proc.stdin.close()
             code = proc.wait(timeout=10)
             if code:

@@ -56,7 +56,7 @@ def execute(run, script, *, data=b""):
     remaining = run["deadline"] - time.time()
     if remaining <= 0:
         raise TimeoutError("Run expired")
-    return sbx.execute(run, script, data=data, timeout=min(remaining, 1200))
+    return sbx.execute(run, script, data=data, timeout=min(remaining, sbx.LONGEST + 60))
 
 
 def cleanup(run):
@@ -155,11 +155,13 @@ def supervise(run, *, alarm_active=False):
         stage("isolated")
         cold = round(time.monotonic()-started, 3)
         check_admission(run)
-        with controller.session(run) as agent:
+        with sbx.hold(run), controller.session(run) as agent:
             collected = workspace.solve(run, ticket, lambda *a, **kw: execute(run,*a,**kw), agent, stage)
         result = dict(state="validating", exit_code=0, collected_hash=collected)
     except InterruptedError:
         result = dict(state="cancelled", exit_code=130)
+    except runs.Stalled as exc:
+        result = dict(state="timed_out", exit_code=124, error=str(exc))
     except TimeoutError:
         result = dict(state="timed_out", exit_code=124, error="Sandbox deadline exceeded")
     except controller.ProviderExit as exc:

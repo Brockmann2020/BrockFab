@@ -5,6 +5,7 @@ import ipaddress
 import json
 import socket
 import threading
+import time
 from contextlib import contextmanager
 
 
@@ -26,7 +27,7 @@ async def connect(target, provider="codex"):
     return await asyncio.open_connection(ip, 443)
 
 
-async def serve(reader, writer, ready, provider="codex"):
+async def serve(reader, writer, ready, provider="codex", received=lambda: None):
     peers = {}
     tasks = set()
     budget = BUDGETS[provider]
@@ -39,6 +40,7 @@ async def serve(reader, writer, ready, provider="codex"):
         nonlocal budget
         try:
             while block := await stream.read(32768):
+                received()
                 budget -= len(block)
                 if budget < 0:
                     break
@@ -85,7 +87,12 @@ async def serve(reader, writer, ready, provider="codex"):
 
 @contextmanager
 def tunnel(cid, provider="codex"):
+    """Yield a function that returns the time of the last data from the provider."""
     ready, stop = threading.Event(), threading.Event()
+    last = [time.monotonic()]
+
+    def received():
+        last[0] = time.monotonic()
 
     async def run():
         proc = await asyncio.create_subprocess_exec(
@@ -93,7 +100,7 @@ def tunnel(cid, provider="codex"):
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=131072)
         try:
-            task = asyncio.create_task(serve(proc.stdout, proc.stdin, ready, provider))
+            task = asyncio.create_task(serve(proc.stdout, proc.stdin, ready, provider, received))
             while not stop.is_set() and not task.done():
                 await asyncio.sleep(.2)
             task.cancel()
@@ -109,7 +116,7 @@ def tunnel(cid, provider="codex"):
     try:
         if not ready.wait(10):
             raise RuntimeError("Trusted provider relay unavailable")
-        yield
+        yield lambda: last[0]
     finally:
         stop.set()
         thread.join(timeout=3)

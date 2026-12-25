@@ -83,6 +83,7 @@
     "slots": 2,
     "interval": 30,
     "timeout": 1200,
+    "coding_timeout": 3600,
     "cooldown": 900,
     "effort": {
       "Low": "sol-high",
