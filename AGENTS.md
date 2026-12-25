@@ -2,7 +2,7 @@
 
 ## Development sessions
 
-- Read the README and relevant tests. Start with `python3 -m factory doctor` in the configured WSL environment. Report missing prerequisites and continue with available offline checks.
+- Read the README, the [operating guide](docs/OPERATIONS.md) and relevant tests. Start with `python3 -m factory doctor` in the configured WSL environment. Report missing prerequisites and continue with available offline checks.
 - Use a separate development branch, preserve existing work and agree on commits, pushes and external actions with the operator. Never push to the default branch. A human reviews and merges pull requests.
 - Use English for project instructions and short, meaningful code comments. Keep personal details, credentials, local profiles and run data out of Git.
 - Run `python3 -B -m unittest discover -s tests -q`. When Docker and the offline images are available, repeat with FACTORY_CODEX_TESTS=1 and FACTORY_DOCKER_TESTS=1. Report skipped checks. Live model calls, service activation, permission changes and live smoke tests require explicit authorization.

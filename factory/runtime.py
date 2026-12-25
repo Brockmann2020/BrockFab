@@ -34,7 +34,7 @@ def docker(*args, data=None, output=None):
         if b"permission denied" in error or b"password" in error:
             raise RuntimeError("Docker-Zugriff auf Socket verweigert")
         if b"no such image" in error or b"unable to find image" in error:
-            raise RuntimeError("Docker-Image fehlt. Build siehe README.")
+            raise RuntimeError("Docker-Image fehlt. Build siehe docs/OPERATIONS.md.")
         if b"no such container" in error or b"no such object" in error:
             raise FileNotFoundError("Container verschwunden")
         raise RuntimeError(f"Docker {args[0]} fehlgeschlagen. Daemon und Kontext prüfen.")

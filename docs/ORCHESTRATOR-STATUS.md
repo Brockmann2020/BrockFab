@@ -84,7 +84,7 @@ Die native Workflow-Konfiguration separat bestätigen. Schema-Hashes,
 Publisher, erlaubte Pfade und Profilrechte prüfen. Priority und Effort
 möglichst auch für Documentation und Architecture anheften.
 
-Die [Betriebsanleitung](../README.md) beschreibt preflight, queue, jobs,
+Die [Betriebsanleitung](OPERATIONS.md) beschreibt preflight, queue, jobs,
 tick, serve, stop und recover. Die Prüfung umfasst keine automatische
 Neuanlage von Testtickets, keine Live-PRs und keine produktive Warteschlange.
 Vor einem kontrollierten Live-Test ist eine eigene Entscheidung erforderlich.
