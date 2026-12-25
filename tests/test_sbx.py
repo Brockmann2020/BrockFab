@@ -88,7 +88,7 @@ class AdapterTests(RunDirectory):
         create = next(c for c in self.commands if c[0] == "create")
         self.assertNotIn("--mount",create)
         self.assertNotIn("--cloud",create)
-        self.assertEqual(create[-1],"shell")
+        self.assertEqual(create[-1],sbx.SHELL_KIT)
         for key,value in (("--cpus","2"),("--memory","2048m"),("--skills","off"),
                           ("--static-mcp","none"),("--pull","never")):
             self.assertEqual(create[create.index(key)+1],value)

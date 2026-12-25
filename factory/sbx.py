@@ -390,7 +390,7 @@ def create(run):
         _cli("create", "--no-progress", "--name", name, "--pull", "never",
              "--template", cfg["template"], "--skills", "off", "--static-mcp", "none",
              "--cpus", str(cfg.get("cpus", 2)), "--memory", str(cfg.get("memory_mib",2048))+"m",
-             "--deny-network", "0.0.0.0/0", "--deny-network", "::/0", "shell",
+             "--deny-network", "0.0.0.0/0", "--deny-network", "::/0", SHELL_KIT,
              timeout=_seconds(state, 90))
         state["identity"], _ = _identity(name)
         _save(run,state,"created")
