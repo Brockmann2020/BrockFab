@@ -238,7 +238,7 @@ Nothing is published before all checks pass.
 The existing effort ladder and standard speed remain in force. Approve only
 verified profiles in `roles.coding.authorized`. A repository grant alone
 does not authorize a worker. The scheduler, native synchronization, schema
-and publisher checks from the [operating guide](../README.md) still apply.
+and publisher checks from the [operating guide](OPERATIONS.md) still apply.
 
 ## Validation sequence
 
@@ -251,7 +251,7 @@ FACTORY_DOCKER_TESTS=1 FACTORY_CODEX_TESTS=1 python3 -B -m unittest discover -s 
 
 The second doctor reports disabled or unverified profiles as unavailable.
 Its local checks do not start a paid turn or prove a valid subscription.
-The standard suite uses doubles. The expanded suite needs the README images
+The standard suite uses doubles. The expanded suite needs the images from the operating guide
 and cached `python:3.12-slim`. It adds network-disabled shell containers, a
 synthetic provider and a controlled relay endpoint. It also checks the
 existing document and Investigation paths. There is no production Docker
