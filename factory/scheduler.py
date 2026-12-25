@@ -137,12 +137,18 @@ def confirm(run, ticket):
         raise ValueError("Schemafreigabe geändert")
 
 
+def duration(row, opts):
+    if row["role"] == "coding":
+        return opts.get("coding_timeout", runs.MAX_CODING_TIMEOUT)
+    return opts["timeout"]
+
+
 def login_ready(row, config):
     """The Coding client cannot store a renewed Claude login. Renew it before the claim."""
     if row.get("error") or row["role"] != "coding" or row["profile"]["provider"] != "claude":
         return True
     try:
-        return cli.renew(row["profile"], config["sbx"]["claude_image"], config["scheduler"]["timeout"])
+        return cli.renew(row["profile"], config["sbx"]["claude_image"], duration(row,config["scheduler"]))
     except ERRORS as exc:
         row["error"] = str(exc)
         return True
@@ -183,7 +189,7 @@ def launch(db, row, config):
         board.transition(row,"In Progress")
         with runs.lock():
             confirm(dict(id=rid, mode="github",role=row["role"],repo=row["repo"],admission=row), ticket)
-            runs.spawn("github",opts["timeout"],row["profile"],"Todo",snapshot=(ticket,tree),run_id=rid)
+            runs.spawn("github",duration(row,opts),row["profile"],"Todo",snapshot=(ticket,tree),run_id=rid)
         mark(db,rid,"running")
     except ValueError as exc:
         mark(db,rid,"held",str(exc))

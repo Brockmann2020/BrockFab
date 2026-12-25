@@ -1,5 +1,5 @@
 """Read-only admission and narrow, verified ProjectV2 transitions."""
-from . import branches, github, lifecycle, policy, prepare
+from . import branches, github, lifecycle, policy, prepare, runs
 
 OPTIONS = {"Provider": ("OpenAI", "Anthropic", "Google"),
            "Priority": ("Urgent", "High", "Medium", "Low"),
@@ -124,7 +124,8 @@ def preflight(config):
                                   request=policy.digest([issue["title"], issue["body"] or ""]), schema=digest))
         except (RuntimeError, ValueError, KeyError, TypeError) as exc:
             errors.append(repo + ": " + str(exc))
-    if not (type(opts["slots"]) is int and opts["slots"] > 0 and 1 <= opts["timeout"] <= 1200
+    if not (type(opts["slots"]) is int and opts["slots"] > 0 and 1 <= opts["timeout"] <= runs.MAX_TIMEOUT
+            and 1 <= opts.get("coding_timeout",runs.MAX_CODING_TIMEOUT) <= runs.MAX_CODING_TIMEOUT
             and opts["interval"] >= 1 and opts["cooldown"] > 0):
         errors.append("Ungültige Scheduler-Grenzen")
     if opts.get("native_confirmed") is not True:

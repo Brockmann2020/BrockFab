@@ -256,7 +256,8 @@ In Review. Stop admission again. Leave merge and any deployment to the human.
 
 ## Evidence, recovery and rollback
 
-- The defaults are 2 vCPUs, 2048 MiB and a maximum 1200-second assignment.
+- The defaults are 2 vCPUs, 2048 MiB and a maximum 3600-second assignment
+  (`scheduler.coding_timeout`). Other roles keep `scheduler.timeout`.
   Each guest command has a 256-process per-user limit, 1024 file descriptors
   and a 64 MiB per-file limit. Transfers are bounded at 48 MiB. The bridge
   accepts at most 64 commands and 64 KiB of combined output per command.
@@ -273,6 +274,18 @@ In Review. Stop admission again. Leave merge and any deployment to the human.
   and evidence, budget retention separately and test exhaustion with two
   jobs. Free-space monitoring alone is insufficient. Cleanup can extend
   beyond the deadline.
+- sbx stops a VM 30 seconds after its last session ends. The supervisor keeps
+  one idle session open during the assignment, because a single model turn can
+  take minutes. The session ends with the supervisor. A stopped VM is never
+  restarted.
+- Activity decides whether a worker hangs, not the time between two commands.
+  A model turn ends the run after 10 minutes without any data from the
+  provider. A command is stopped after 10 minutes in which its process tree
+  used less than one second of processor time, or after 20 minutes in total.
+  Then only the command ends. The worker receives exit code 124 and continues
+  in the same VM. A `sleep` during a background build therefore counts as work.
+- A Claude login must outlast the whole run plus 10 minutes. A Coding ticket
+  stays in Todo while less than that remains, until the login can be renewed.
 - Inspect `jobs`, `status RUN_ID` and `logs RUN_ID`. Under the private run
   directory inspect `status.json`, `sbx.json`, `stage.json`, `metrics.json`,
   `commands.jsonl`, `completion.json`, `changes.diff` and `output/result.json`.

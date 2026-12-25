@@ -55,9 +55,19 @@ def load(run_id):
     return json.loads((directory(run_id) / "status.json").read_text())
 
 
+# Upper bounds in seconds. A document is one answer, Coding is a loop with builds and tests.
+MAX_TIMEOUT = 1200
+MAX_CODING_TIMEOUT = 3600
+
+
+class Stalled(TimeoutError):
+    """The provider showed no activity although the run still had time left."""
+
+
 def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=None):
-    if not 1 <= timeout <= 1200:
-        raise ValueError("Timeout muss zwischen 1 und 1200 Sekunden liegen")
+    longest = MAX_CODING_TIMEOUT if snapshot and snapshot[0]["role"] == "coding" else MAX_TIMEOUT
+    if not 1 <= timeout <= longest:
+        raise ValueError(f"Timeout muss zwischen 1 und {longest} Sekunden liegen")
     if snapshot:
         ticket, tree = snapshot
         if not profile or ticket["role"] not in policy.ROLES or case != "github":

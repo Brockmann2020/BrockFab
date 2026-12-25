@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
-from factory import controller, policy, relay, runtime, scheduler, workspace
+from factory import controller, policy, relay, runs, runtime, scheduler, workspace
 from factory.__main__ import execute, parser
 from factory.providers import cli
 
@@ -74,6 +74,14 @@ class HostTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Effort-Zuordnung fehlt für Anthropic"):
                 scheduler.route(issue("Anthropic"), config)
 
+    def test_only_coding_may_run_for_an_hour(self):
+        opts = self.approved()["scheduler"]
+        self.assertEqual([scheduler.duration(dict(role=r), opts) for r in ("coding", "architecture")], [3600, 1200])
+        self.assertEqual(scheduler.duration(dict(role="coding"), dict(opts, coding_timeout=900)), 900)
+        for role, longest in (("coding", 3600), ("architecture", 1200)):
+            with self.assertRaisesRegex(ValueError, str(longest)):
+                runs.spawn("github", longest + 1, PROFILE, snapshot=(dict(role=role), {}))
+
     def test_login_lifetime_before_claim(self):
         config = dict(self.approved(), repositories=["owner/project"])
         config["scheduler"]["enabled"] = True
@@ -83,7 +91,7 @@ class HostTests(unittest.TestCase):
                    status="Todo", dependencies=0, created="1", request="hash")
         config["scheduler"]["scopes"] = {"1": dict(request="hash", repo=row["repo"], paths=["a.py"])}
         entry = dict(model=PROFILE["model"], name="Opus", efforts=["high"])
-        needed = config["scheduler"]["timeout"] + cli.LOGIN_MARGIN
+        needed = config["scheduler"]["coding_timeout"] + cli.LOGIN_MARGIN
         # Remaining seconds, reported error, expected launch.
         cases = ((needed + 60, None, True), (needed - 60, None, False),
                  (None, "Login-Ende", True), ("login", "login-claude", True))

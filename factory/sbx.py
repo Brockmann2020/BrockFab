@@ -13,6 +13,7 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import time
 
 from . import policy, runs
@@ -23,10 +24,12 @@ MAX_IO = 48 * 1024 * 1024
 WORKSPACE = "/tmp/brockfab"
 # The shell receives only the mounted working tree and the offline toolchain.
 # Use a private PID tree per call so background processes cannot outlive it.
-GUEST = (
+LIMITS = (
     "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "HOME=/tmp", "LANG=C.UTF-8",
     "/usr/bin/setpriv", "--no-new-privs", "/usr/bin/prlimit", "--nproc=256:256", "--nofile=1024:1024",
     "--core=0:0", "--fsize=67108864:67108864", "--",
+)
+GUEST = (
     "/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent",
     "--new-session", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr",
     "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
@@ -34,6 +37,45 @@ GUEST = (
     "--size", "67108864", "--tmpfs", "/tmp", "--bind", WORKSPACE, WORKSPACE, "--chdir", WORKSPACE,
     "--", "/bin/sh", "-c",
 )
+# A command has stalled if its whole process tree used less than BUSY seconds of
+# processor time within IDLE seconds. The VM has no network to wait for.
+IDLE, LONGEST, BUSY = 600, 1200, 1
+# Runs in the VM but outside the process tree of the command, which cannot stop it.
+# Only the command ends. The worker gets exit code 124 and can continue.
+WATCH = """import os,subprocess,sys,time
+idle,longest,busy=map(float,sys.argv[1:4])
+tick=os.sysconf("SC_CLK_TCK")
+def used(root):
+    rows={}
+    for name in filter(str.isdigit,os.listdir("/proc")):
+        try:
+            with open("/proc/"+name+"/stat","rb") as f: v=f.read().rsplit(b")",1)[1].split()
+        except OSError: continue
+        rows[int(name)]=int(v[1]),sum(map(int,v[11:15]))/tick
+    tree,new=set(),{root}
+    while new:
+        tree|=new
+        new={pid for pid,row in rows.items() if row[0] in tree}-tree
+    return sum(rows[pid][1] for pid in tree if pid in rows)
+proc=subprocess.Popen(sys.argv[4:])
+start=mark=time.monotonic()
+base=0
+while True:
+    try:
+        code=proc.wait(timeout=min(5,idle/4,longest/4))
+        sys.exit(code if code>=0 else 128-code)
+    except subprocess.TimeoutExpired: pass
+    now,total=time.monotonic(),used(proc.pid)
+    base=min(base,total)
+    if total-base>=busy: base,mark=total,now
+    if now-mark>=idle: reason="no processor activity for %d seconds"%idle
+    elif now-start>=longest: reason="longer than %d seconds"%longest
+    else: continue
+    proc.kill()
+    proc.wait()
+    print("\\nCommand stopped: "+reason,file=sys.stderr)
+    sys.exit(124)
+"""
 # Validate the actual inner boundary, not just flags in a CLI transcript.
 PROBE = """exec /usr/bin/python3 -I -S -B - <<'PYTHON'
 import os, socket, pathlib
@@ -53,7 +95,7 @@ PYTHON"""
 
 def _command(argv, data, timeout, limit, env):
     """Bound both pipes while feeding stdin. Never include captured bytes in errors."""
-    if not 0 < timeout <= 1200 or len(data) > MAX_IO:
+    if not 0 < timeout <= runs.MAX_CODING_TIMEOUT or len(data) > MAX_IO:
         raise ValueError("Invalid sbx transfer size or deadline")
     end = time.monotonic() + timeout
     with subprocess.Popen(argv, cwd="/", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -100,7 +142,7 @@ def _command(argv, data, timeout, limit, env):
                 raise
 
 
-def _cli(*args, data=b"", timeout=15, raw=False):
+def _client():
     executable = shutil.which("sbx")
     if not executable or not Path(executable).is_absolute():
         raise RuntimeError("Local sbx CLI missing from service PATH")
@@ -110,6 +152,11 @@ def _cli(*args, data=b"", timeout=15, raw=False):
     env = {k: os.environ[k] for k in ("HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
            if k in os.environ}
     env.update(PATH="/usr/local/bin:/usr/bin:/bin", LANG="C.UTF-8")
+    return executable, env
+
+
+def _cli(*args, data=b"", timeout=15, raw=False):
+    executable, env = _client()
     code, out, err = _command([executable, "--no-input", *args], data, timeout,
                                MAX_IO if raw else 1024 * 1024, env)
     if raw and code >= 0 and code != 125:
@@ -368,7 +415,8 @@ def _seconds(state, timeout):
 
 def _guest(run, state, script, data, timeout):
     return _cli("exec", "--no-progress", "--interactive", "--user", "10001:10001",
-                run["sandbox_id"], *GUEST, script, data=data,
+                run["sandbox_id"], *LIMITS, "/usr/bin/python3", "-I", "-S", "-B", "-c", WATCH,
+                str(IDLE), str(LONGEST), str(BUSY), *GUEST, script, data=data,
                 timeout=_seconds(state, timeout), raw=True)
 
 
@@ -385,7 +433,7 @@ def create(run):
             raise RuntimeError("Sandbox name occupied")
         state = dict(sandbox_id=name, profile=policy.digest(cfg), daemon=report["daemon"],
                      owner=run.get("owner_key"),
-                     deadline=min(run.get("deadline",float("inf")), time.time()+min(1200,run["timeout"])))
+                     deadline=min(run.get("deadline",float("inf")), time.time()+min(runs.MAX_CODING_TIMEOUT,run["timeout"])))
         _save(run, state, "creating")
         _cli("create", "--no-progress", "--name", name, "--pull", "never",
              "--template", cfg["template"], "--skills", "off", "--static-mcp", "none",
@@ -447,6 +495,34 @@ def execute(run, script, *, data=b"", timeout=60):
     except (OSError, RuntimeError, ValueError):
         cancel(run)
         raise
+
+
+@contextlib.contextmanager
+def hold(run):
+    """Keep one idle session open. sbx stops a VM 30 seconds after its last session ends."""
+    with _lock(run):
+        state = _read(run)
+        if not state or state["stage"] != "ready":
+            raise RuntimeError("Sandbox not ready for execution")
+        _verified(run,state,execution=True)
+    executable, env = _client()
+    # The pipe closes with this process, so a lost supervisor cannot keep the VM alive.
+    with subprocess.Popen([executable, "--no-input", "exec", "--no-progress", "--interactive",
+                           "--user", "10001:10001", run["sandbox_id"], "/usr/bin/env", "-i", "/usr/bin/cat"],
+                          cwd="/", env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+        try:
+            yield proc
+        finally:
+            with contextlib.suppress(BrokenPipeError):
+                proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except BaseException:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                if not isinstance(sys.exception(), subprocess.TimeoutExpired):
+                    raise
 
 
 def _stop(run,state):

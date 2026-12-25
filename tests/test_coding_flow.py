@@ -156,6 +156,7 @@ class CodingFlow:
         if not self.real:
             self.enterContext(patch("factory.sbx.doctor",return_value=dict(ready=True,errors=[])))
             self.enterContext(patch("factory.sbx.create",side_effect=self.create))
+            self.enterContext(patch("factory.sbx.hold",side_effect=lambda _:contextlib.nullcontext()))
             self.enterContext(patch("factory.sbx.execute",side_effect=self.execute))
             self.enterContext(patch("factory.sbx.cleanup",side_effect=self.cleanup))
 

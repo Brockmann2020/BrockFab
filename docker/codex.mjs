@@ -8,7 +8,7 @@ import path from "node:path";
 const coding = process.argv[3] === "coding";
 const check = !coding && process.argv[2] === "check";
 const timeout = check ? 22 : Number(process.argv[2]);
-if (!Number.isInteger(timeout) || timeout < 1 || timeout > 1200) process.exit(17);
+if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600) process.exit(17);
 const timer = setTimeout(() => process.exit(124), timeout * 1000);
 
 const host = coding ? frames(process.stdin, 1024 * 1024) : null;

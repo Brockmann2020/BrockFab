@@ -140,6 +140,26 @@ class AdapterTests(RunDirectory):
             sbx.execute(self.job,"echo stopped")
         self.assertFalse(any(c[-1] in ("echo nested","echo stopped") for c in self.commands))
 
+    def test_hold_keeps_one_session_until_released(self):
+        script = runs.directory(self.job["id"])/"client"
+        script.write_text('#!/bin/sh\necho "$@" > "$0.args"\nexec cat\n')
+        script.chmod(0o700)
+        with patch.object(sbx,"_client",return_value=(str(script),{"PATH":"/usr/bin:/bin"})):
+            with self.assertRaises(RuntimeError), sbx.hold(self.job):
+                self.fail("held a missing sandbox")
+            sbx.create(self.job)
+            with self.assertRaises(KeyError), sbx.hold(self.job) as proc:
+                with self.assertRaises(sbx.subprocess.TimeoutExpired):
+                    proc.wait(timeout=0.3)
+                self.assertEqual(sbx.execute(self.job,"cat",data=b"x"),(0,b"x",b""))
+                raise KeyError
+            self.assertEqual(proc.returncode,0)
+            args = script.with_suffix(".args").read_text().split()
+            self.assertEqual(args[-4:],[self.job["sandbox_id"],"/usr/bin/env","-i","/usr/bin/cat"])
+            self.remote["state"] = "stopped"
+            with self.assertRaisesRegex(RuntimeError,"restart"), sbx.hold(self.job):
+                self.fail("held a stopped sandbox")
+
     def test_cancel_and_cleanup_idempotent(self):
         sbx.create(self.job)
         for _ in range(2):
@@ -203,6 +223,32 @@ class AdapterTests(RunDirectory):
         with patch.object(sbx,"_guest",side_effect=TimeoutError), self.assertRaises(TimeoutError):
             sbx.execute(self.job,"sleep 99")
         self.assertEqual(sbx.inspect(self.job)["stage"],"stopped")
+
+
+class WatchTests(unittest.TestCase):
+    def watch(self, script, idle=1.5, longest=20, busy=0.3):
+        cmd = [sys.executable,"-I","-S","-B","-c",sbx.WATCH,str(idle),str(longest),str(busy),"/bin/sh","-c",script]
+        start = time.monotonic()
+        # Own process group, so that a stopped shell leaves no child behind.
+        result = sbx._command(cmd,b"in",15,4096,{"PATH":"/usr/bin:/bin"})
+        return (*result, time.monotonic()-start)
+
+    def test_result_is_passed_through(self):
+        self.assertEqual(self.watch("cat; echo err >&2; exit 7")[:3],(7,b"in",b"err\n"))
+
+    def test_waiting_for_a_working_child_is_not_a_stall(self):
+        code, out, err, seconds = self.watch("timeout 4 sh -c 'while :; do :; done' & sleep 4.5; echo built")
+        self.assertEqual((code,out,err),(0,b"built\n",b""))
+        self.assertGreater(seconds,4)
+
+    def test_stall_and_endless_loop(self):
+        for script, longest, reason in (("exec sleep 14",20,b"no processor activity"),
+                                        ("while :; do :; done",2,b"longer than")):
+            with self.subTest(script=script):
+                code, _, err, seconds = self.watch(script,longest=longest)
+                self.assertEqual(code,124)
+                self.assertIn(reason,err)
+                self.assertLess(seconds,8)
 
 
 class PipesTests(unittest.TestCase):
@@ -281,6 +327,45 @@ class LocalVMTests(RunDirectory):
         with self.assertRaisesRegex(RuntimeError,"capacity"):
             sbx.execute(self.job,"for i in 1 2 3 4 5; do dd if=/dev/zero of=fill$i bs=1M count=60 || exit 1; done")
         self.assertEqual(sbx.inspect(self.job)["stage"],"stopped")
+        sbx.cleanup(self.job)
+        self.assertEqual(sbx.inspect(self.job)["stage"],"removed")
+
+    def test_vm_survives_a_long_model_turn(self):
+        opts = github.settings()["sbx"].copy()
+        opts.update(enabled=True, isolation_verified=True)
+        self.job["sbx"] = opts
+        self.addCleanup(sbx.cleanup,self.job)
+        sbx.create(self.job)
+        with sbx.hold(self.job):
+            self.assertEqual(sbx.execute(self.job,"echo kept > state")[0],0)
+            # Longer than the 30 second grace period of sbx.
+            time.sleep(45)
+            self.assertEqual(sbx.execute(self.job,"cat state")[:2],(0,b"kept\n"))
+        sbx.cleanup(self.job)
+        self.assertEqual(sbx.inspect(self.job)["stage"],"removed")
+
+    def test_vm_outlives_a_stalled_command(self):
+        opts = github.settings()["sbx"].copy()
+        opts.update(enabled=True, isolation_verified=True)
+        self.job["sbx"] = opts
+        self.addCleanup(sbx.cleanup,self.job)
+        sbx.create(self.job)
+        with sbx.hold(self.job):
+            with patch.multiple(sbx,IDLE=6,LONGEST=14):
+                build = "(timeout 9 sh -c 'while :; do :; done'; echo built > state) & sleep 10; cat state"
+                self.assertEqual(sbx.execute(self.job,build)[:2],(0,b"built\n"))
+                for script, reason in (("sleep 300 & wait",b"no processor activity"),
+                                       ("while :; do :; done",b"longer than")):
+                    code, _, err = sbx.execute(self.job,script)
+                    self.assertEqual(code,124)
+                    self.assertIn(reason,err)
+            # Only the command ended. Its processes are gone and the work is still there.
+            self.assertEqual(sbx.execute(self.job,"cat state")[:2],(0,b"built\n"))
+            left = sbx._cli("exec","--no-progress",self.job["sandbox_id"],"/bin/sh","-c",
+                            "cat /proc/[0-9]*/cmdline; true").replace(b"\0",b" ")
+            print("Processes left in the VM",left)
+            self.assertNotIn(b"bwrap",left)
+            self.assertNotIn(b"sleep 300",left)
         sbx.cleanup(self.job)
         self.assertEqual(sbx.inspect(self.job)["stage"],"removed")
 

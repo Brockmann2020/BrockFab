@@ -294,7 +294,7 @@ Keine Tokens oder Auth-Dateien in das Repo kopieren.
 Priorität Urgent, High, Medium, Low. Bei Gleichstand zählen erste lokale
 Todo-Beobachtung, Erstellungszeit und Issue-ID. Keine Verdrängung laufender
 Jobs. Voreinstellungen sind 30 Sekunden, zwei Slots, 1200 Sekunden Timeout
-und 900 Sekunden Providerpause. Ein Prozess-Lock und SQLite in queue.sqlite
+(Coding: `coding_timeout`, 3600 Sekunden) und 900 Sekunden Providerpause. Ein Prozess-Lock und SQLite in queue.sqlite
 schützen Claims. Während GitHub-Ausfällen keine neue Aufnahme.
 
 Strg+C oder `systemctl --user stop brockfab.service` stoppt die Aufnahme.

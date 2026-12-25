@@ -9,7 +9,7 @@ import {codingContext, codingInstructions, codingResult, commandOutput, document
 const coding = process.argv[3] === "coding";
 const check = !coding && process.argv[2] === "check";
 const timeout = check ? 25 : Number(process.argv[2]);
-if (!Number.isInteger(timeout) || timeout < 1 || timeout > 1200) process.exit(17);
+if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600) process.exit(17);
 const timer = setTimeout(() => process.exit(124), timeout * 1000);
 
 const CREDENTIALS = "/home/node/.claude/.credentials.json";
