@@ -76,8 +76,8 @@ class HostTests(unittest.TestCase):
 
     def test_only_coding_may_run_for_an_hour(self):
         opts = self.approved()["scheduler"]
-        self.assertEqual([scheduler.duration(dict(role=r), opts) for r in ("coding", "architecture")], [3600, 1200])
-        self.assertEqual(scheduler.duration(dict(role="coding"), dict(opts, coding_timeout=900)), 900)
+        self.assertEqual([scheduler.duration(dict(isolated=i), opts) for i in (True, False)], [3600, 1200])
+        self.assertEqual(scheduler.duration(dict(isolated=True), dict(opts, coding_timeout=900)), 900)
         for role, longest in (("coding", 3600), ("architecture", 1200)):
             with self.assertRaisesRegex(ValueError, str(longest)):
                 runs.spawn("github", longest + 1, PROFILE, snapshot=(dict(role=role), {}))
@@ -119,7 +119,7 @@ class HostTests(unittest.TestCase):
         config["roles"]["coding"]["authorized"] = ["opus-high"]
         with patch("factory.coding.require") as require:
             scheduler.route(issue("Anthropic", "Max", "Feature"), config)
-        require.assert_called_once_with(config, "owner/project", "claude")
+        require.assert_called_once_with(config, "owner/project", "claude", "coding")
 
     def test_profile_and_fixture(self):
         config = self.approved()
@@ -267,11 +267,11 @@ exec /usr/local/bin/claude "$@"
                       "schema.json": json.dumps(cli.worker_schema("architecture", False))})
         return ticket, *self.launch(["40"], mode, files, **options)
 
-    def coding(self, mode="ok", check=False, **options):
+    def coding(self, mode="ok", check=False, replies=1, **options):
         ticket = dict(policy.fixture("coding"), profile=PROFILE, private="DO_NOT_FORWARD")
+        reply = dict(exit_code=3, stdout="mock", stderr="", extra="DO_NOT_FORWARD")
         frames = [dict(ticket=ticket, rules={"AGENTS.md": "offline"}, files=["example.py"],
-                       schema=cli.coding_schema()),
-                  dict(exit_code=3, stdout="mock", stderr="", extra="DO_NOT_FORWARD")]
+                       checks=["exit 7"], schema=cli.coding_schema())] + [reply] * replies
         if check:
             frames.insert(0, {"check": True})
         _, code, output = self.launch(["40", "coding"], mode, frames=frames, **options)
@@ -332,7 +332,8 @@ exec /usr/local/bin/claude "$@"
     def test_coding(self):
         with ThreadPoolExecutor(3) as pool:
             normal = pool.submit(self.coding, check=True)
-            question = pool.submit(self.coding, "question")
+            question = pool.submit(self.coding, "question", replies=0)
+            corrected = pool.submit(self.coding, replies=2)
             stale = pool.submit(self.coding, lifetime=60)
         code, (catalog, command, report) = normal.result()
         self.assertEqual((code, catalog["authentication"]), (0, "claude.ai"))
@@ -344,3 +345,6 @@ exec /usr/local/bin/claude "$@"
         code, messages = question.result()
         self.assertEqual((code, messages[0]["question"]), (0, "Missing tool?"))
         self.assertEqual(stale.result(), (19, []))
+        # A rejected final answer continues the same session.
+        code, messages = corrected.result()
+        self.assertEqual((code, [m["status"] for m in messages]), (0, ["command", "ok", "ok"]))

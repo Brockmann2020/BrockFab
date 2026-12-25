@@ -212,8 +212,10 @@ async function codingSession() {
   for (let n = 0; n <= MAX_COMMANDS; n++) {
     const result = codingResult(await turn(context), fields, n);
     emit({...result, effective});
-    if (result.status !== "command") return;
-    context = commandOutput(await next());
+    // After a final answer the host closes the session or returns the reasons for a correction.
+    const reply = await next();
+    if (!reply && result.status !== "command") return;
+    context = commandOutput(reply);
   }
 }
 

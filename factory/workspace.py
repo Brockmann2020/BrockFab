@@ -9,6 +9,8 @@ from pathlib import Path
 from . import coding_scope, policy, runs, sbx
 
 MAX_TURNS = 64
+# How often a worker may correct a result that the host refused.
+CORRECTIONS = 3
 
 # Files travel on stdin/stdout only. -I -S prevents imports from the workspace.
 IMPORT = """import base64,json,os,sys
@@ -48,6 +50,10 @@ for dirname,dirs,names in os.walk(root,onerror=fail):
 json.dump(files,sys.stdout)
 """
 
+REFUSED = {10: "The working tree is missing", 11: "A folder in the working tree is a link",
+           12: "The working tree contains a link or a special file",
+           13: "The working tree exceeds the size or file limit"}
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -58,7 +64,7 @@ def python(source):
 
 
 def transfer(execute, files, dest):
-    if dest not in ("tree", "verify"):
+    if dest not in ("tree", "base", "verify"):
         raise ValueError("Invalid workspace")
     payload = {}
     for name, (mode, content) in files.items():
@@ -78,6 +84,8 @@ def quarantine(execute, tree, before=None, rules=None):
     cap = coding_scope.limits(rules or {})
     hashes = {name:digest(body.encode()) for name,(_,body) in before.items()}
     code, out, err = execute(python(EXPORT),data=json.dumps([hashes,cap]).encode())
+    if code in REFUSED:
+        raise ValueError(REFUSED[code])
     if code or err or len(out) > sbx.MAX_IO:
         raise ValueError("Invalid workspace export")
     rows = json.loads(out)
@@ -108,6 +116,23 @@ def quarantine(execute, tree, before=None, rules=None):
     return policy.snapshot(tree)
 
 
+class Rejected(ValueError):
+    """The host refused a result. The message is public, so it never quotes the worker."""
+    def __init__(self, message, stdout="", stderr=""):
+        super().__init__(message)
+        self.reply = dict(stdout=stdout, stderr=stderr)
+
+
+def shorten(data, limit):
+    text = data.decode(errors="replace")
+    if len(data) <= limit:
+        return text
+    head = limit * 3 // 4
+    return (data[:head].decode(errors="replace")
+            + f"\n[{len(data)-limit} bytes omitted by the host]\n"
+            + data[head-limit:].decode(errors="replace"))
+
+
 def solve(run, ticket, execute, agent, checkpoint):
     folder = runs.directory(run["id"])
     files = policy.snapshot(folder / "source/tree")
@@ -117,6 +142,7 @@ def solve(run, ticket, execute, agent, checkpoint):
     transfer(execute, files, "tree")
     evidence = []
     rules = ticket["coding_scope"]
+    named = coding_scope.approved(ticket)
     cap = coding_scope.limits(rules)
 
     def step(script, directory):
@@ -124,53 +150,91 @@ def solve(run, ticket, execute, agent, checkpoint):
             raise ValueError("Invalid command")
         checkpoint("checking" if directory == "verify" else "executing")
         code, stdout, stderr = execute("cd " + directory + " || exit 125\n" + script)
-        if type(code) is not int or not 0 <= code <= 255 or len(stdout)+len(stderr) > cap["command_bytes"]:
-            raise ValueError("Invalid or excessive command output")
+        if type(code) is not int or not 0 <= code <= 255:
+            raise ValueError("Invalid command result")
         evidence.append(dict(command_sha256=digest(script.encode()), exit_code=code,
                              stdout_sha256=digest(stdout), stderr_sha256=digest(stderr)))
         # Retain exact scripts for local reproduction. Never log raw shell output.
         record = dict(evidence[-1], stage=directory, script=script)
         with (folder/"commands.jsonl").open("a") as log:
             log.write(json.dumps(record)+"\n")
-        return dict(exit_code=code, stdout=stdout.decode(errors="replace"),
-                    stderr=stderr.decode(errors="replace"))
+        errors = shorten(stderr, cap["command_bytes"] // 4)
+        return dict(exit_code=code, stderr=errors,
+                    stdout=shorten(stdout, cap["command_bytes"] - min(len(stderr), cap["command_bytes"] // 4)))
+
+    def verify(after):
+        """Run the trusted checks in fresh copies that the worker never touched."""
+        if execute("rm -rf base verify")[0]:
+            raise ValueError("Verification copies cannot be replaced")
+        transfer(execute, files, "base")
+        transfer(execute, after, "verify")
+        for number, check in enumerate(rules["checks"], 1):
+            reply = step(check, "verify")
+            if reply["exit_code"]:
+                raise Rejected(f"Required check {number} failed with exit code {reply['exit_code']}",
+                               reply["stdout"], reply["stderr"])
+
+    def finish(response):
+        checkpoint("exporting")
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            stage = Path(temp)/"quarantine"
+            stage.mkdir(mode=0o700)
+            after = quarantine(execute, stage/"tree", files, rules)
+            if response["status"] == "ok" and after != files:
+                coding_scope.validate_tree(after, rules, files, named)
+                outside = sorted(set(policy.changed_paths(files,after)) - set(ticket["paths"]))
+                if outside:
+                    raise Rejected("The result changes or deletes files outside the ticket scope",
+                                   stderr="\n".join(outside[:20]))
+                verify(after)
+            result = {k:response[k] for k in ("status","summary","effective","question")}
+            result.update(findings=[], evidence=evidence)
+            outcome = policy.validate(ticket, files, after, result)
+            # The publisher applies the same rule. Here the worker can still rephrase.
+            from . import publisher
+            text = outcome.get("summary") or outcome["question"]
+            try:
+                coding_scope.text("report", publisher.safe_text(text))
+            except ValueError:
+                raise Rejected("The report or question contains a link, an address, a mention, an absolute "
+                               "path, a credential pattern or an issue-closing phrase, or it is longer than "
+                               "16000 characters") from None
+            (stage/"result.json").write_text(json.dumps(result))
+            checkpoint("collected")
+            stage.rename(folder/"output")
+            return policy.digest([after,result])
 
     from .providers.cli import coding_schema
     request = dict(ticket={key:ticket[key] for key in ("profile","repo","issue","paths","title","body","prompts")},
-                   allow_delete=rules.get("allow_delete",False),
+                   allow_delete=rules.get("allow_delete",False), checks=rules["checks"],
                    rules={name:v[1] for name,v in files.items() if Path(name).name == "AGENTS.md"},
-                   files=sorted(files), schema=coding_schema())
+                   files=sorted(files), schema=coding_schema(ticket["role"]))
+    corrections = 0
     for turn in range(MAX_TURNS+1):
         checkpoint("provider")
         response = agent(request)
         if (not isinstance(response,dict) or set(response) != {"status","script","question","summary","effective"}
                 or response["effective"] != run["profile"] or not isinstance(response["question"],str)):
             raise ValueError("Unverified provider response")
-        if response["status"] in ("ok","needs_input"):
-            if response["script"] != "":
-                raise ValueError("Unexpected final command")
-            break
-        if response["status"] != "command" or turn == MAX_TURNS:
+        if response["status"] == "command" and turn < MAX_TURNS:
+            request = step(response["script"], "tree")
+            continue
+        if response["status"] not in ("ok","needs_input"):
             raise ValueError("Unexpected provider operation or command limit")
-        request = step(response["script"], "tree")
-
-    checkpoint("exporting")
-    with tempfile.TemporaryDirectory(dir=folder) as temp:
-        stage = Path(temp)/"quarantine"
-        stage.mkdir(mode=0o700)
-        after = quarantine(execute, stage/"tree", files, rules)
-        if response["status"] == "ok" and after != files:
-            coding_scope.validate_tree(after, rules, files)
-            if not set(policy.changed_paths(files,after)) <= set(ticket["paths"]):
-                raise ValueError("Out-of-scope change or deletion")
-            transfer(execute, after, "verify")
-            for check in ticket["coding_scope"]["checks"]:
-                if step(check, "verify")["exit_code"] != 0:
-                    raise ValueError("Required offline check failed")
-        result = {k:response[k] for k in ("status","summary","effective","question")}
-        result.update(findings=[], evidence=evidence)
-        policy.validate(ticket, files, after, result)
-        (stage/"result.json").write_text(json.dumps(result))
-        checkpoint("collected")
-        stage.rename(folder/"output")
-        return policy.digest([after,result])
+        if response["script"] != "":
+            raise ValueError("Unexpected final command")
+        try:
+            return finish(response)
+        except ValueError as exc:
+            # Other errors can name files that the worker chose. Only the worker and the private log see them.
+            if not isinstance(exc, Rejected):
+                exc = Rejected("The result breaks a file or report rule", stderr=str(exc)[:4000])
+            checkpoint("rejected " + json.dumps([str(exc), exc.reply["stderr"][:500]]))
+            if corrections == CORRECTIONS or turn == MAX_TURNS:
+                raise Rejected(f"Result rejected after {corrections} corrections. {exc}") from None
+            corrections += 1
+            reply = exc.reply
+            request = dict(exit_code=1, stdout=reply["stdout"], stderr=(
+                f"The host rejected this result: {exc}\n"
+                f"Correct it in the working tree and answer again. Attempt {corrections} of {CORRECTIONS}.\n"
+                + reply["stderr"]))

@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import policy, runtime
+from . import coding_scope, policy, runtime
 from .providers import cli
 
 ACTIVE = {"queued", "running", "validating", "stopping"}
@@ -65,7 +65,8 @@ class Stalled(TimeoutError):
 
 
 def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=None):
-    longest = MAX_CODING_TIMEOUT if snapshot and snapshot[0]["role"] == "coding" else MAX_TIMEOUT
+    isolated = bool(snapshot and coding_scope.guarded(snapshot[0]))
+    longest = MAX_CODING_TIMEOUT if isolated else MAX_TIMEOUT
     if not 1 <= timeout <= longest:
         raise ValueError(f"Timeout muss zwischen 1 und {longest} Sekunden liegen")
     if snapshot:
@@ -90,7 +91,6 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
         raise ValueError("Ausstehende Veröffentlichung zuerst klären")
     if snapshot and not ticket.get("admission") and github.settings()["scheduler"].get("enabled"):
         raise ValueError("Bei aktivem Scheduler nur Todo-Aufträge")
-    isolated = bool(snapshot and ticket["role"] == "coding")
     if isolated:
         config = github.settings()
         if (not run_id or not ticket.get("admission") or ticket.get("backend") != "sbx"
@@ -110,7 +110,7 @@ def spawn(case, timeout, profile=None, reason=None, *, snapshot=None, run_id=Non
         raise ValueError("Arbeitskopie weicht von geprüfter Basis ab")
     if profile:
         ticket["report_version"] = policy.REPORT_VERSION
-        schema = cli.coding_schema() if isolated else cli.worker_schema(ticket["role"], bool(snapshot))
+        schema = cli.coding_schema(ticket["role"]) if isolated else cli.worker_schema(ticket["role"], bool(snapshot))
         (source / "schema.json").write_text(json.dumps(schema))
     from . import branches, github, lifecycle
     ticket.update(id=run_id, captured=now())

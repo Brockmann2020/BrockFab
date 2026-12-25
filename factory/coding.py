@@ -22,8 +22,8 @@ def readiness(config, provider="codex"):
     return report
 
 
-def require(config, repo, provider="codex"):
-    coding_scope.profile(config, repo)
+def require(config, repo, provider="codex", role="coding"):
+    coding_scope.profile(config, repo, role)
     report = readiness(config, provider)
     if not report["ready"]:
         raise ValueError("Coding disabled: " + "; ".join(report["errors"]))
@@ -31,7 +31,7 @@ def require(config, repo, provider="codex"):
 
 def bound(run):
     ticket = json.loads((runs.directory(run["id"])/"source/input.json").read_text())
-    if (run["role"] != "coding" or run["mode"] != "github" or run["backend"] != "sbx"
+    if (run["role"] not in ("coding", "architecture") or run["mode"] != "github" or run["backend"] != "sbx"
             or run["id"] != ticket["id"] or run["sandbox_id"] != "bf-" + run["id"]
             or ticket["sbx"] != run["sbx"] or ticket["owner_key"] != run["owner_key"]
             or ticket["profile"] != run["profile"] or policy.digest(ticket) != run["input_hash"]):
@@ -160,6 +160,8 @@ def supervise(run, *, alarm_active=False):
         result = dict(state="validating", exit_code=0, collected_hash=collected)
     except InterruptedError:
         result = dict(state="cancelled", exit_code=130)
+    except workspace.Rejected as exc:
+        result = dict(state="failed", exit_code=1, error=str(exc))
     except runs.Stalled as exc:
         result = dict(state="timed_out", exit_code=124, error=str(exc))
     except TimeoutError:

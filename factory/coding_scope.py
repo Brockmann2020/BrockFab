@@ -45,8 +45,28 @@ CREDENTIAL = re.compile(
 )
 
 
-def profile(config, repo):
+def isolated(config, role, repo):
+    """Coding always uses the VM. Documents use it if the repository has a policy for them."""
+    policies = config.get("sbx", {}).get("repositories", {}).get(repo)
+    return role == "coding" or (role == "architecture" and isinstance(policies, dict)
+                                and "documentation" in policies)
+
+
+def guarded(run):
+    return run.get("role") == "coding" or run.get("backend") == "sbx"
+
+
+def approved(ticket):
+    """Exact document names from the issue scope. Coding never bypasses the name filter."""
+    if ticket["role"] != "architecture":
+        return frozenset()
+    return frozenset(name for name in {*ticket["paths"], *ticket["evidence"]} if name.endswith(".md"))
+
+
+def profile(config, repo, role="coding"):
     rules = config.get("sbx", {}).get("repositories", {}).get(repo)
+    if role == "architecture" and isinstance(rules, dict):
+        rules = rules.get("documentation")
     if not isinstance(rules, dict):
         raise ValueError("Keine freigegebene Coding-Richtlinie für dieses Repo")
     limits(rules)
@@ -73,29 +93,30 @@ def matches(path, entries):
     return any(path.startswith(rule) if rule.endswith("/") else path == rule for rule in entries)
 
 
-def private(name, rules):
+def private(name, rules, named=frozenset()):
     parts = name.casefold().split("/")
     return (matches(name, rules.get("exclude", [])) or
             any(p in PRIVATE or p.startswith((".env", ".git-credentials"))
                 or p.endswith((".env", ".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx", ".sqlite", ".db"))
-                or re.search(r"(^|[._-])(auth|credentials?|secrets?|tokens?|passwords?)([._-]|$)", p)
+                # Only this guess from a word in the name yields to an exact approval.
+                or name not in named and re.search(r"(^|[._-])(auth|credentials?|secrets?|tokens?|passwords?)([._-]|$)", p)
                 for p in parts))
 
 
-def targets(paths, rules):
+def targets(paths, rules, named=frozenset()):
     if not paths:
         raise ValueError("Coding-Schreibziele fehlen")
     for path in paths:
         parts = policy.safe_path(path).casefold().split("/")
-        if (not matches(path, rules["publish"]) or private(path, rules)
+        if (not matches(path, rules["publish"]) or private(path, rules, named)
                 or path.casefold() in ROOT_POLICY
                 or any(p in PROTECTED or p.startswith((".", "policy.")) for p in parts)):
             raise ValueError(f"Geschützter oder nicht freigegebener Coding-Pfad: {path}")
 
 
-def select(tree, evidence, paths, rules):
+def select(tree, evidence, paths, rules, named=frozenset()):
     """Expand only through the trusted Git tree. Never enumerate a host checkout."""
-    targets(paths, rules)
+    targets(paths, rules, named)
     cap = limits(rules)
     selected = set()
     seen = set()
@@ -109,7 +130,7 @@ def select(tree, evidence, paths, rules):
             if name in paths:
                 raise ValueError("Ordner als Schreibziel")
             continue
-        if private(name, rules):
+        if private(name, rules, named):
             if PurePosixPath(name).name.casefold() == "agents.md":
                 raise ValueError("Agentenanweisungen dürfen nicht ausgeschlossen werden")
             continue
@@ -132,7 +153,7 @@ def text(name, body):
         raise ValueError(f"Binärdatei oder möglicher Zugangsschlüssel in {name}")
 
 
-def validate_tree(tree, rules, before=None):
+def validate_tree(tree, rules, before=None, named=frozenset()):
     """Never drop generated files from an exported delta."""
     cap = limits(rules)
     if before is not None:
@@ -147,7 +168,7 @@ def validate_tree(tree, rules, before=None):
     seen = set()
     for path, (mode, body) in tree.items():
         key = unicodedata.normalize("NFC", policy.safe_path(path).casefold())
-        if key in seen or private(path, rules) or mode != 0o644:
+        if key in seen or private(path, rules, named) or mode != 0o644:
             raise ValueError(f"Mehrdeutiger, privater oder unzulässiger Coding-Pfad: {path}")
         seen.add(key)
         size = len(body.encode())
@@ -159,16 +180,18 @@ def validate_tree(tree, rules, before=None):
 
 def validate(ticket, before, after, changed, result):
     rules = ticket.get("coding_scope")
+    categories = {"coding": ("feature", "bug"), "architecture": ("adr", "documentation")}
     if (ticket.get("backend") != "sbx" or ticket.get("report_version") != policy.REPORT_VERSION
             or (ticket.get("admission") or {}).get("status") != "Todo"
-            or ticket.get("category") not in ("feature", "bug")
-            or profile(ticket, ticket["repo"]) != rules):
+            or ticket.get("category") not in categories.get(ticket["role"], ())
+            or profile(ticket, ticket["repo"], ticket["role"]) != rules):
         raise ValueError("Coding-Auftrag ist nicht für sbx autorisiert")
-    targets(ticket["paths"], rules)
-    validate_tree(before, rules)
-    validate_tree(after, rules, before)
+    named = approved(ticket)
+    targets(ticket["paths"], rules, named)
+    validate_tree(before, rules, None, named)
+    validate_tree(after, rules, before, named)
     if changed:
-        targets(changed,rules)
+        targets(changed, rules, named)
     if not isinstance(result, dict):
         raise ValueError("Coding-Ergebnis fehlt")
     records = result.get("evidence")
@@ -198,5 +221,5 @@ def verify_binding(run, ticket, config):
             or config["sbx"].get("enabled") is not True
             or config["sbx"].get("isolation_verified") is not True
             or config.get("scheduler", {}).get("enabled") is not True
-            or profile(config, run["repo"]) != ticket["coding_scope"]):
+            or profile(config, run["repo"], run["role"]) != ticket["coding_scope"]):
         raise ValueError("Coding-Sandbox oder Freigabe verändert")

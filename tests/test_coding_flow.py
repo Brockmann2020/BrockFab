@@ -16,7 +16,7 @@ from factory import board, coding, controller, github, policy, runs, runtime, sb
 REPO = "owner/project"
 TEST = "python3 -B check.py"
 SOURCE = {"AGENTS.md":"Offline test only", "app42.py":"answer = 0\n","app43.py":"answer = 1\n",
-          "check.py":"import app42,app43\nassert 42 in (app42.answer,app43.answer)\n", ".env":"excluded"}
+          "guide-token.md":"See [x](old.md)\n", "check.py":"import app42,app43\nassert 42 in (app42.answer,app43.answer)\n", ".env":"excluded"}
 BASE = "a"*40
 
 
@@ -97,7 +97,7 @@ class Remote:
             return {}
         if path=="pulls":
             name = data["head"]
-            n = int(name.split("/")[1].split("-")[0])
+            n = int(name.split("/")[1].removeprefix("issue-").split("-")[0])
             assert data["body"].startswith(f"Closes #{n}\n")
             repo = dict(full_name=REPO)
             pr = dict(state="open",number=n+10,draft=False,title=data["title"],body=data["body"],
@@ -190,7 +190,7 @@ class CodingFlow:
                      (0,TEST), (1,f"printf 'answer = 42\\n' > app{n}.py"),
                      (0,TEST), (0,f'test "$(cat ../other)" = {n}'), (0,"")])
         def answer(request):
-            expected,script = next(cmds)
+            expected,script = next(cmds,(1,""))
             if expected is None:
                 self.assertEqual(request["rules"],{"AGENTS.md":"Offline test only"})
                 self.assertNotIn(".env",request["files"])
@@ -230,6 +230,54 @@ class CodingFlow:
         self.assertEqual(len(self.remote.pulls),2)
         self.assertFalse(self.containers)
         self.assertEqual((policy.ROOT/"README.md").read_bytes(),before)
+
+    def test_documentation_is_corrected_before_publication(self):
+        self.remote.rows[43]["status"] = "Backlog"
+        name = "guide-token.md"
+        row = self.remote.rows[42]
+        row.update(kind="Documentation",types={"Documentation":"t"},
+                   request=policy.digest(["Documentation","Fix answer"]))
+        self.config["roles"]["architecture"].update(enabled=True,authorized=["sol-high"])
+        self.config["scheduler"]["scopes"]["I42"].update(request=row["request"],paths=[name],sources=["AGENTS.md"])
+        check = f"grep -q old ../base/{name} && if grep -n old {name}; then exit 1; fi"
+        self.config["sbx"]["repositories"][REPO]["documentation"] = dict(publish=[name],checks=[check])
+        seen = []
+        @contextlib.contextmanager
+        def session(run):
+            self.assertEqual((run["role"],run["backend"],run["timeout"]),("architecture","sbx",3600))
+            # Tampering with the copies, a foreign file, a bad report and a failing check come first.
+            steps = iter([("mkdir ../base ../verify && echo x > app42.py",None), ("","Done"),
+                          (f"echo 'answer = 0' > app42.py; echo 'See [x](old.md) twice' > {name}",None),
+                          ("","Done"), (f"echo 'See [x](new.md)' > {name}",None),
+                          ("","See https://example.org"), ("","Done")])
+            def reply(request):
+                seen.append(request)
+                script, text = next(steps)
+                return dict(effective=run["profile"],status="command" if script else "ok",script=script,
+                            question="",summary=dict.fromkeys(policy.REPORT_FIELDS["architecture"],text or ""))
+            yield reply
+        def publish(endpoint,data):
+            if endpoint.endswith("/git/trees"):
+                self.assertEqual([(x["path"],x["content"]) for x in data["tree"]],[(name,"See [x](new.md)\n")])
+                return dict(sha="d"*40)
+            return self.remote.post(endpoint,data)
+        self.post.side_effect = publish
+        with patch("factory.controller.session",side_effect=session):
+            jobs = scheduler.tick(self.config,self.db)
+            self.assertEqual(len(self.futures),1,jobs)
+            next(iter(self.futures.values())).result(timeout=340)
+        self.assertEqual(seen[0]["checks"],[check])
+        rejected = [x["stderr"] for x in seen[1:] if "host rejected" in x["stderr"]]
+        self.assertEqual(len(rejected),3)
+        for text, reason in zip(rejected,("outside the ticket scope","check 1 failed","contains a link")):
+            self.assertIn(reason,text)
+        self.assertIn("app42.py",rejected[0])
+        self.assertTrue(any("1:See" in x.get("stdout","") for x in seen))
+        job = scheduler.tick(self.config,self.db)[0]
+        self.assertEqual(job["state"],"review",job)
+        self.assertIn(f"docs/issue-42-{job['id']}",self.remote.refs)
+        self.assertEqual(self.remote.rows[42]["status"],"In Review")
+        self.assertIn("command hashes",self.remote.comments[42][0]["body"])
 
 
 @unittest.skipUnless(os.getenv("FACTORY_DOCKER_TESTS")=="1","offline Docker shell stand-in")
@@ -325,6 +373,22 @@ class OfflineFlow(CodingFlow,unittest.TestCase):
             self.assertEqual(self.remote.rows[n]["status"],"Blocked")
             self.assertEqual(len(self.remote.comments[n]),1)
 
+    def test_names_chosen_by_the_worker_stay_private(self):
+        @contextlib.contextmanager
+        def session(run):
+            steps = iter(["touch 'visit evil.example' .env"])
+            yield lambda _:dict(effective=run["profile"],script=(script := next(steps,"")),question="",
+                                status="command" if script else "ok",
+                                summary=dict.fromkeys(policy.REPORT_FIELDS["coding"],"Done"))
+        with patch("factory.controller.session",side_effect=session):
+            self.completed_workers()
+        scheduler.tick(self.config,self.db)
+        self.assert_only_errors_reported()
+        for rid in self.futures:
+            self.assertRegex(runs.load(rid)["error"],"after 3 corrections. The result breaks a file or report rule")
+            self.assertIn(".env",(runs.directory(rid)/"logs.txt").read_text())
+            self.assertNotIn("evil",json.dumps(self.remote.comments))
+
     def test_failing_mandatory_check(self):
         self.config["sbx"]["repositories"][REPO]["checks"] = ["exit 2"]
         self.completed_workers()
@@ -332,8 +396,9 @@ class OfflineFlow(CodingFlow,unittest.TestCase):
         self.assert_only_errors_reported()
         for rid in self.futures:
             self.assertEqual(runs.load(rid)["state"],"failed")
-            last = (runs.directory(rid)/"commands.jsonl").read_text().splitlines()[-1]
-            self.assertEqual(json.loads(last)["exit_code"],2)
+            self.assertRegex(runs.load(rid)["error"],"after 3 corrections.*check 1 failed with exit code 2")
+            rows = [json.loads(x) for x in (runs.directory(rid)/"commands.jsonl").read_text().splitlines()]
+            self.assertEqual([x["exit_code"] for x in rows if x["stage"]=="verify"],[2]*4)
 
     def test_recover_lost_publication_receipts(self):
         self.completed_workers()

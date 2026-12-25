@@ -36,9 +36,9 @@ def worker_schema(role, edits):
     return {**base, "properties": {**base["properties"], "summary": report}}
 
 
-def coding_schema():
+def coding_schema(role="coding"):
     """Only the script is sent to the execution VM by the trusted host."""
-    report = worker_schema("coding", True)["properties"]["summary"]
+    report = worker_schema(role, True)["properties"]["summary"]
     return {
         "type": "object", "additionalProperties": False,
         "required": ["status", "question", "summary", "script"],

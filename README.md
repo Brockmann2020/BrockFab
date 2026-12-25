@@ -100,6 +100,12 @@ config/profiles.json ist ignoriert. Als Vorlage dient config/profiles.example.js
 | Bug | Coding | bug/I-R |
 | Investigation | Investigative | Kommentar ohne Branch als Standard |
 
+Dokumente entstehen normalerweise in einem einzigen Modellzug ohne Werkzeuge.
+Mit einer Richtlinie `documentation` für das Repo laufen sie in der
+[Sandbox](docs/CODING-SANDBOX.md#documentation-in-the-vm). Der Worker kann dort
+Prüftools des Repos ausführen und Funde vor dem PR beheben. Scheitert eine
+Pflichtprüfung des Hosts, bekommt er die Ausgabe zurück und darf dreimal nachbessern.
+
 Eine ADR benötigt eine eigene Zeile `ADR ID: 0006` sowie einen freigegebenen
 Zielpfad mit passendem Dateinamen. Untersuchungen verwenden optional
 `Result mode: report` für einen versionierten Markdown-Bericht.

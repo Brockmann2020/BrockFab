@@ -15,7 +15,7 @@ function answer({properties}, prompt) {
   if (properties.script) {
     result.script = "";
     if (mode !== "question" && turns === 1) {
-      assert.ok(prompt.includes("example.py") && !prompt.includes("DO_NOT_FORWARD"));
+      assert.ok(prompt.includes("example.py") && prompt.includes("exit 7") && !prompt.includes("DO_NOT_FORWARD"));
       const empty = Object.fromEntries(Object.keys(fields).map(k => [k, ""]));
       return {...result, status: "command", script: "exit 3", summary: empty};
     }

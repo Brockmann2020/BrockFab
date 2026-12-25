@@ -52,6 +52,7 @@ createInterface({input: process.stdin}).on("line", line => {
       if (!n) {
         assert.equal(data.rules["AGENTS.md"], "offline");
         assert.deepEqual(data.files, ["example.py"]);
+        assert.deepEqual(data.checks, ["exit 7"]);
         assert.ok(!params.input[0].text.includes("DO_NOT_FORWARD"));
       } else {
         assert.deepEqual(data, {exit_code: 3, stdout: "mock", stderr: ""});

@@ -122,7 +122,7 @@ def proposal(run):
     if run["mode"] == "github" or "branches" in ticket:
         config = settings()
         refs.verify(run, config)
-        if run["mode"] == "github" and run["role"] == "coding":
+        if run["mode"] == "github" and coding_scope.guarded(run):
             coding_scope.verify_binding(run, ticket, config)
     else:
         raise ValueError("Altauftrag ohne Branch-Zuordnung bleibt lesbar")
@@ -132,7 +132,7 @@ def proposal(run):
     after = policy.snapshot(folder / "output/tree")
     result = json.loads((folder / "output/result.json").read_text())
     outcome = policy.validate(ticket, before, after, result)
-    if run["mode"] == "github" and run["role"] == "coding":
+    if run["mode"] == "github" and coding_scope.guarded(run):
         if result["evidence"] != run.get("evidence"):
             raise ValueError("Coding-Testnachweise verändert")
     if outcome.get("changed") != run["changed"]:

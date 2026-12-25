@@ -8,7 +8,7 @@ import sqlite3
 import time
 import uuid
 
-from . import board, branches, github, policy, prepare, publisher, runs
+from . import board, branches, coding_scope, github, policy, prepare, publisher, runs
 from .providers import cli
 
 ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError)
@@ -48,10 +48,11 @@ def route(row, config, paused=(), *, check_runtime=True):
     if effort not in profiles:
         raise ValueError(f"Effort-Zuordnung fehlt für {provider}: {effort or 'default'}")
     profile = cli.resolve(config, role, profiles[effort], "Issue Effort "+effort, CLIENTS[provider])
-    if role == "coding" and check_runtime:
+    isolated = coding_scope.isolated(config, role, row.get("repo"))
+    if isolated and check_runtime:
         from . import coding
-        coding.require(config, row["repo"], profile["provider"])
-    return dict(role=role, category=category, profile=profile, provider=provider,
+        coding.require(config, row["repo"], profile["provider"], role)
+    return dict(role=role, isolated=isolated, category=category, profile=profile, provider=provider,
                 effort=effort, paused=provider in paused, fallback=None)
 
 
@@ -138,14 +139,14 @@ def confirm(run, ticket):
 
 
 def duration(row, opts):
-    if row["role"] == "coding":
+    if row["isolated"]:
         return opts.get("coding_timeout", runs.MAX_CODING_TIMEOUT)
     return opts["timeout"]
 
 
 def login_ready(row, config):
     """The Coding client cannot store a renewed Claude login. Renew it before the claim."""
-    if row.get("error") or row["role"] != "coding" or row["profile"]["provider"] != "claude":
+    if row.get("error") or not row["isolated"] or row["profile"]["provider"] != "claude":
         return True
     try:
         return cli.renew(row["profile"], config["sbx"]["claude_image"], duration(row,config["scheduler"]))
@@ -179,7 +180,7 @@ def launch(db, row, config):
                 or row["issue_id"] != ticket["issue_id"] or row["repo_id"] != ticket["repo_id"]
                 or ticket["category"] != row["category"]):
             raise ValueError("Ticket nach Auswahl verändert")
-        if row["role"] != "coding":
+        if not row["isolated"]:
             cli.verify(row["profile"])
         final = board.preflight(config)
         if not final["ready"] or not any(all(row[k] == v for k,v in x.items())

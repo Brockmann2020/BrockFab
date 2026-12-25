@@ -23,4 +23,4 @@
 
 ### Output
 
-Return only scoped Markdown edits and the structured summary. Describe the outcome, changed documents, rationale, supporting evidence, consistency checks, limitations and open questions. State which decisions remain proposed. If missing evidence prevents a decision, return needs_input without speculative edits.
+Deliver only scoped Markdown edits and the structured summary. In an isolated shell session, make the edits in the working tree. Describe the outcome, changed documents, rationale, supporting evidence, consistency checks, limitations and open questions. State which decisions remain proposed. If missing evidence prevents a decision, return needs_input without speculative edits.
