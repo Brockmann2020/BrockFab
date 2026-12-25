@@ -319,8 +319,9 @@ sbx --no-input template ls --all --digests --no-trunc --json
 Use the repository and digest from local template listing, then confirm the
 running sandbox's `image_digest`. This installation resolved
 `docker.io/brockfab/offline-shell@sha256:644205f490368d7a39a471219bfb39d6d6e5d53b6e2c5bcdfa3f803c5b07b5f0`.
-The built-in shell resolves to an assembled kit. The adapter checks the
-exact kit digest in `factory/sbx.py`, the template digest, CPU and RAM,
+The built-in shell name follows Docker's latest kit release. The adapter
+requests the exact kit digest in `factory/sbx.py` instead. It checks that
+digest, the template digest, CPU and RAM,
 empty host and runtime mounts and a static empty MCP list. The outer
 sandbox reports a proxy and MCP gateway. Only the inner command namespace
 is available to repository code. It has no route to those services.
