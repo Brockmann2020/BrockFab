@@ -42,9 +42,9 @@ export function codingInstructions(ticket) {
   ].join(" ");
 }
 
-export function codingContext({ticket, rules, files, allow_delete}) {
+export function codingContext({ticket, rules, files, checks, allow_delete}) {
   return {rules, repo: ticket.repo, issue: ticket.issue, title: ticket.title,
-    task: ticket.body, paths: ticket.paths, files, allow_delete: allow_delete === true};
+    task: ticket.body, paths: ticket.paths, files, checks: checks ?? [], allow_delete: allow_delete === true};
 }
 
 export function codingResult(result, fields, n) {

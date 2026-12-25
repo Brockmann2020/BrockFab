@@ -128,7 +128,7 @@ def _command(argv, data, timeout, limit, env):
                         chunk = os.read(key.fd, 65536)
                         if not chunk:
                             selector.unregister(pipe)
-                        elif len(output[pipe]) + len(chunk) > (limit if pipe is proc.stdout else 65536):
+                        elif len(output[pipe]) + len(chunk) > limit:
                             raise RuntimeError("sbx output limit exceeded")
                         else:
                             output[pipe].extend(chunk)

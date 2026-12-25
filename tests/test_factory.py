@@ -155,7 +155,8 @@ class GithubTests(unittest.TestCase):
     def test_prompts(self):
         for case in ("architecture-ok", "coding", "investigative", "investigative-docs"):
             ticket = policy.fixture(case)
-            common, role = ticket["prompts"]
+            common, role, *shell = ticket["prompts"]
+            self.assertEqual(len(shell), ticket["role"] == "coding")
             self.assertIn("needs_input", common)
             self.assertIn("Never merge", common)
             self.assertTrue(all(field in common for field in policy.OPTIONAL_FIELDS))

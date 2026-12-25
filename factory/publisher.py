@@ -53,7 +53,7 @@ def preview(run):
             raise ValueError("Git-Identität unvollständig")
     title = safe_text(f"{ticket['issue_type']} #{ticket['issue']}: {ticket['title']}")
     summary = safe_text(plan["summary"])
-    if run["role"] == "coding":
+    if coding_scope.guarded(run):
         coding_scope.text("Coding report", summary)
         checks = [f"- {i}: {record['command_sha256'][:12]} (exit {record['exit_code']})"
                   for i, record in enumerate(run["evidence"], 1)]
@@ -104,7 +104,7 @@ def validate_pr(run, pr):
 
 def automatic(run):
     config = github.settings()
-    if run.get("role") == "coding" and config.get("sbx", {}).get("enabled") is not True:
+    if coding_scope.guarded(run) and config.get("sbx", {}).get("enabled") is not True:
         return False
     return (run.get("mode") == "github" and run.get("role") in policy.ROLES
             and (run.get("admission") or {}).get("status") == "Todo"
@@ -185,7 +185,7 @@ def comment(run, plan, links, check, verify_only=False):
 
 def authorize(run, plan):
     ticket = lifecycle.guard(run)
-    if run["role"] == "coding":
+    if coding_scope.guarded(run):
         coding_scope.verify_binding(run, ticket, github.settings())
     if prepare.get("user")["login"].lower() != plan["author"]["login"].lower():
         raise ValueError("GitHub-Login weicht ab")
@@ -231,7 +231,7 @@ def ask(run):
     author = github.settings()["publishers"][run["repo"]]["login"]
     marker = f"<!-- factory-question:{run['id']} -->"
     question = safe_text(run["question"])
-    if run["role"] == "coding":
+    if coding_scope.guarded(run):
         coding_scope.text("Coding question", question)
     plan = dict(repo=run["repo"], issue=run["issue"], author={"login": author},
                 marker=marker, comment=f"{marker}\nInput required\n\n{question}")

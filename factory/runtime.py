@@ -152,10 +152,10 @@ def unpack(stream, target):
 
 
 def backend(run):
-    """Select the frozen job adapter. Only historical non-Coding jobs may omit backend."""
+    """Select the frozen job adapter. Only historical document jobs may omit backend."""
     kind = run.get("backend", "docker")
-    if run["mode"] == "github" and run["role"] == "coding":
-        if kind != "sbx":
+    if run["mode"] == "github" and (run["role"] == "coding" or kind == "sbx"):
+        if kind != "sbx" or run["role"] not in ("coding", "architecture"):
             raise ValueError("Scheduled Coding requires sbx")
         from .coding import SandboxJob
         return SandboxJob(run)

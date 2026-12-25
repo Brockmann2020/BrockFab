@@ -23,7 +23,7 @@ class BridgeTests(unittest.TestCase):
 @unittest.skipUnless(os.getenv("FACTORY_DOCKER_TESTS") == os.getenv("FACTORY_CODEX_TESTS") == "1",
                      "set FACTORY_DOCKER_TESTS=1 FACTORY_CODEX_TESTS=1")
 class BridgeContainerTests(unittest.TestCase):
-    def bridge(self, mode, check=False):
+    def bridge(self, mode, check=False, replies=1):
         cid = runtime.docker(
             "create", "-i", "--network=none", "--pull=never", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--tmpfs=/tmp:rw,noexec,nosuid,size=32m",
@@ -49,9 +49,9 @@ class BridgeContainerTests(unittest.TestCase):
         runtime.docker("cp", "-", cid + ":/input/", data=buffer.getvalue())
         profile = dict(provider="codex", model="gpt-6.2-sol", effort="high", service_tier="default")
         ticket = dict(policy.fixture("coding"), profile=profile, private="DO_NOT_FORWARD")
+        reply = dict(exit_code=3, stdout="mock", stderr="", extra="DO_NOT_FORWARD")
         frames = [dict(ticket=ticket, rules={"AGENTS.md":"offline"}, files=["example.py"],
-                       schema=cli.coding_schema()),
-                  dict(exit_code=3, stdout="mock", stderr="", extra="DO_NOT_FORWARD")]
+                       checks=["exit 7"], schema=cli.coding_schema())] + [reply]*replies
         if check:
             frames.insert(0, {"check":True})
         data = "".join(json.dumps(frame)+"\n" for frame in frames)
@@ -72,8 +72,12 @@ class BridgeContainerTests(unittest.TestCase):
         self.assertEqual(report["script"],"")
         policy.report_text("coding",report["summary"])
 
+    def test_correction_after_final_answer(self):
+        code, messages = self.bridge("normal",replies=2)
+        self.assertEqual((code,[m["status"] for m in messages]),(0,["command","ok","ok"]))
+
     def test_needs_input(self):
-        code, messages = self.bridge("question")
+        code, messages = self.bridge("question",replies=0)
         self.assertEqual(code,0)
         self.assertEqual(messages[0]["question"],"Missing tool?")
 

@@ -100,7 +100,8 @@ def fixture(case):
         paths = ["docs/result.md"]
     if role != "architecture":
         body = f"Local {role} fixture. Scope: {paths}"
-    prompts = [(ROOT / f"prompts/{name}.md").read_text() for name in ("common", role)]
+    prompts = [(ROOT / f"prompts/{name}.md").read_text() for name in
+               ("common", role, *(["shell"] if role == "coding" else []))]
     # Preserve issue numbers from saved M0 jobs after retiring Review.
     issue = {"coding": 11, "investigative": 12, "investigative-docs": 13}.get(case, CASES.index(case) + 1)
     return dict(case=case, role=role, paths=paths, body=body, prompts=prompts,
@@ -164,7 +165,7 @@ def validate(ticket, before, after, result):
             raise ValueError("Ergebnis muss Markdown sein")
         if path in after and after[path][0] != before.get(path, [0o644])[0]:
             raise ValueError(f"Moduswechsel: {path}")
-    if role == "coding" and ticket["case"] == "github":
+    if (role == "coding" or ticket.get("backend") == "sbx") and ticket["case"] == "github":
         from . import coding_scope
         coding_scope.validate(ticket, before, after, changed, result)
     if not isinstance(result, dict):
@@ -191,7 +192,7 @@ def validate(ticket, before, after, result):
                    ("Summary", "Changes", "Verification", "Known limitations", "Open questions")):
             raise ValueError("Abschlussbericht unvollständig")
     if ticket["case"] == "github" and changed:
-        if any(not after.get(name, [0, ""])[1].strip() and not (role=="coding" and name not in after)
+        if any(not after.get(name, [0, ""])[1].strip() and not (ticket.get("backend")=="sbx" and name not in after)
                                              for name in changed):
             raise ValueError("Unzulässige oder leere Dateiänderung")
     if ticket["case"] == "architecture-ok":

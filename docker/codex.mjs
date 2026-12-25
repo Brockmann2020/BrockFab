@@ -147,8 +147,10 @@ async function codingSession(models, first) {
     }
     const result = codingResult(JSON.parse(text), fields, n);
     emit({...result, effective});
-    if (result.status !== "command") return;
-    context = commandOutput(await nextHost());
+    // After a final answer the host closes the session or returns the reasons for a correction.
+    const reply = await nextHost();
+    if (!reply && result.status !== "command") return;
+    context = commandOutput(reply);
   }
 }
 

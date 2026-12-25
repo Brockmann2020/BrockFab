@@ -81,6 +81,41 @@ class CodingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Markdown"):
             prepare.capture(self.args)
 
+    def test_documentation_policy(self):
+        body = "context\n"
+        name = "docs/0011-credentials.md"
+        for path in (name, "docs/access-token.md"):
+            self.tree.append(dict(path=path,mode="100644",type="blob",size=len(body),
+                                  sha=hashlib.sha1((path+body).encode()).hexdigest()))
+            self.blobs[self.tree[-1]["sha"]] = body
+        self.kind = "Documentation"
+        self.args.path, self.args.source = [name], ["notes.md"]
+        # Without a policy a document run stays in the plain container.
+        ticket, files = prepare.capture(self.args)
+        self.assertEqual((ticket.get("backend"),len(ticket["prompts"])),(None,2))
+        self.assertEqual(set(files),{name,"notes.md","AGENTS.md"})
+        rules = dict(publish=["docs/"],exclude=["private/"],checks=["exit 0"])
+        self.rules["documentation"] = rules
+        ticket, files = prepare.capture(self.args)
+        self.assertEqual((ticket["backend"],ticket["role"],ticket["coding_scope"]),("sbx","architecture",rules))
+        self.assertIn("# Isolated shell session",ticket["prompts"][2])
+        # Only the exactly approved name passes the filter for suspicious words.
+        self.assertIn(name,files)
+        self.assertIn("src/a.py",files)
+        self.assertNotIn("docs/access-token.md",files)
+        self.assertFalse({".env","private/config"} & files.keys())
+        for path in ("notes.md","docs/a.py","docs/.env.md","docs/AGENTS.md"):
+            self.args.path = [path]
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                prepare.capture(self.args)
+        self.args.path = [name]
+        with patch.dict(self.config["sbx"],enabled=False), self.assertRaisesRegex(ValueError,"deaktiviert"):
+            prepare.capture(self.args)
+        # The same name stays closed for Coding.
+        self.kind = "Feature"
+        with patch.dict(self.rules,publish=["docs/"]), self.assertRaises(ValueError):
+            prepare.capture(self.args)
+
     def test_disallowed_paths_even_if_configured(self):
         for path in ("src/policy.py", ".git/config", ".github/workflows/test.yml", "src/AGENTS.md",
                      "src/.env", "src/api.key", "src/id_rsa", "src/token.json", "src/../main",

@@ -120,6 +120,8 @@ def verify(run, config):
         if (ticket.get("case") != "github" or ticket["snapshot"] != run["snapshot"]
                 or run["repo"] not in [r.lower() for r in config["repositories"]]):
             raise ValueError("Repo oder Snapshot nicht freigegeben")
+        if ticket.get("backend", "docker") != run.get("backend", "docker"):
+            raise ValueError("Ausführungsumgebung verändert")
     if (ticket.get("admission") != run.get("admission")
             or ticket.get("profile", {"provider":"fake"}) != run.get("profile")):
         raise ValueError("Freigabe oder Profil verändert")

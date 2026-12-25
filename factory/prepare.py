@@ -22,7 +22,7 @@ def get(endpoint):
     return json.loads(proc.stdout)
 
 
-def sources(repo, sha, evidence, allowed, coding=None):
+def sources(repo, sha, evidence, allowed, coding=None, named=frozenset()):
     tree = get(f"repos/{repo}/git/trees/{sha}?recursive=1")
     if tree.get("truncated"):
         raise ValueError("Unvollständiger Git-Baum")
@@ -30,7 +30,7 @@ def sources(repo, sha, evidence, allowed, coding=None):
     cap = coding_scope.limits(coding or {})
     requested = set(evidence) | set(allowed)
     if coding is not None:
-        requested.update(coding_scope.select(tree["tree"], evidence, allowed, coding))
+        requested.update(coding_scope.select(tree["tree"], evidence, allowed, coding, named))
     for name in list(requested):
         for parent in Path(name).parents:
             if str(parent) in entries and entries[str(parent)]["type"] != "tree":
@@ -81,17 +81,19 @@ def capture(args, frozen=None):
     rules = config.get("branches", {}).get(repo, {}) if frozen is None else frozen
     task = branches.request(issue, allowed, rules)
     coding = None
-    if task["role"] == "coding":
+    if any(not name.endswith(".md") or Path(name).name.casefold() == "agents.md" for name in allowed) and (
+            task["role"] != "coding" and task["result_mode"] not in ("experiment", "both")):
+        raise ValueError("Explizite Markdown-Ziele erforderlich")
+    named = coding_scope.approved(dict(task, paths=allowed, evidence=evidence))
+    if coding_scope.isolated(config, task["role"], repo):
         if config.get("sbx", {}).get("enabled") is not True:
             raise ValueError("Coding-Sandbox deaktiviert")
-        coding = coding_scope.profile(config, repo)
+        coding = coding_scope.profile(config, repo, task["role"])
         coding_scope.text("Issue", issue["title"] + "\n" + (issue["body"] or ""))
-        coding_scope.targets(allowed, coding)
+        coding_scope.targets(allowed, coding, named)
         task.update(coding_scope=coding, backend="sbx")
     elif task["result_mode"] in ("experiment", "both"):
         raise ValueError("Shell-Isolation fehlt")
-    elif any(not name.endswith(".md") or Path(name).name.casefold() == "agents.md" for name in allowed):
-        raise ValueError("Explizite Markdown-Ziele erforderlich")
     if task["result_mode"] == "comment":
         if allowed or not evidence:
             raise ValueError("Recherche benötigt Lesequellen ohne Schreibziele")
@@ -101,7 +103,7 @@ def capture(args, frozen=None):
     sha = branch["commit"]["sha"]
     if branch["name"] != args.base or not re.fullmatch("[a-f0-9]{40}", sha):
         raise ValueError("Basisbranch stimmt nicht überein")
-    files = sources(repo, sha, evidence, allowed, coding)
+    files = sources(repo, sha, evidence, allowed, coding, named)
     if not files:
         raise ValueError("Keine lesbaren Quellen")
     ticket = dict(repo=repo, issue=number, **task, repo_id=project["node_id"], issue_id=issue["node_id"],
@@ -110,7 +112,7 @@ def capture(args, frozen=None):
                   base=args.base, base_sha=sha, protected=branch.get("protected"), evidence=evidence,
                   default_branch=project["default_branch"], sources_hash=policy.digest(files),
                   prompts=[(policy.ROOT / f"prompts/{role}.md").read_text()
-                           for role in ("common", task["role"])])
+                           for role in ("common", task["role"], *(["shell"] if coding else []))])
     branches.freeze(ticket, config)
     return ticket, files
 

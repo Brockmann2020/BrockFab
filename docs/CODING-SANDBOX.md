@@ -193,6 +193,48 @@ repository and issue checks. Git infers rename history. The publisher
 revalidates the full diff and emits a null SHA for each removed path.
 New and modified files require both grants.
 
+### Documentation in the VM
+
+Documentation and Architecture tickets normally get one model turn in a plain
+container without tools. Add a `documentation` policy to a repository to run
+them in the VM instead. The role, branches and Markdown-only rule stay the
+same. The worker can then run tools from the repository, such as a reference
+checker, and correct its findings before the PR exists.
+
+```json
+"owner/example": {
+  "publish": ["src/"],
+  "checks": ["python3 -B -m unittest discover -s tests -q"],
+  "documentation": {
+    "publish": ["docs/", "README.md"],
+    "checks": ["python3 -B ../base/tools/check_references.py --root ../base --format json > ../known.json; test $? -le 1 && python3 -B ../base/tools/check_references.py --root . --rules ../base/tools/reference_rules.json --baseline ../known.json"]
+  }
+}
+```
+
+The `documentation` object takes the same keys as the repository policy and
+inherits nothing from it. Removing it restores the plain container. These runs
+use `scheduler.coding_timeout` and need the sbx prerequisites of this guide.
+The scope of the ticket still names every writable `.md` file.
+
+Names such as `access-token.md` are normally withheld from the VM. For
+documents, an exact entry in the `paths` or `sources` of the ticket scope
+overrides this word filter. Coding tickets, credentials in file contents,
+`exclude` entries and names such as `.env` or `*.key` are unaffected.
+
+### Checks and corrections
+
+The host runs the `checks` in a fresh copy of the result named `verify`. The
+folder `../base` next to it holds the frozen original, so a check can use the
+tool and the rules from there and compare both states. Both folders are
+rebuilt before every attempt.
+
+If a check fails, a file outside the scope changed or the report breaks a rule,
+the reasons go back to the worker in the same session. It gets three
+corrections within the same command and time limits. After that the run fails
+and the ticket becomes Blocked with the reason. This applies to Coding too.
+Nothing is published before all checks pass.
+
 The existing effort ladder and standard speed remain in force. Approve only
 verified profiles in `roles.coding.authorized`. A repository grant alone
 does not authorize a worker. The scheduler, native synchronization, schema
@@ -260,7 +302,8 @@ In Review. Stop admission again. Leave merge and any deployment to the human.
   (`scheduler.coding_timeout`). Other roles keep `scheduler.timeout`.
   Each guest command has a 256-process per-user limit, 1024 file descriptors
   and a 64 MiB per-file limit. Transfers are bounded at 48 MiB. The bridge
-  accepts at most 64 commands and 64 KiB of combined output per command.
+  accepts at most 64 model turns. It passes on up to 64 KiB of output per
+  command and shortens longer output in the middle.
   The trusted provider has its own 1 CPU, 1 GiB and 96-process ceiling.
   sbx 0.57.0 create exposes no per-VM disk quota. The guest overlay
   reported 20 GiB. Never treat this display as a host allocation guarantee.

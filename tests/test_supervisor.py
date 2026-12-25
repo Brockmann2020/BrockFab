@@ -109,6 +109,11 @@ class SupervisorTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_long_output_is_shortened(self):
+        self.assertEqual(workspace.shorten(b"abc",3),"abc")
+        text = workspace.shorten(b"start"+b"x"*1000+b"end",100)
+        self.assertTrue(text.startswith("start") and text.endswith("end") and "[908 bytes omitted" in text,text)
+
     def test_reject_unsafe_manifest(self):
         row = ["app.py",0o644,"YQ=="]
         for manifest in ([["../app.py",0o644,""]], [["/tmp/x",0o644,""]], [row,row],
